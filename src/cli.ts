@@ -8,6 +8,7 @@
  *   --workers <n>          test files at once (default: half the CPUs)
  *   --update-snapshots     rewrite toHaveScreenshot baselines
  *   --reporter <name>      node:test reporter (default: spec)
+ *   --project <name>       only this project (repeatable), with its dependencies
  *
  * With no paths it runs the `testDir` named in playwright.config.* or
  * testsurfer.config.* when it can read one, else ./tests, else the
@@ -25,7 +26,7 @@ const TEST_FILE = /\.(spec|test)\.[cm]?[jt]sx?$/;
 
 function usage(code: number): never {
   process.stdout.write(
-    'usage: testsurfer test [paths...] [--grep <pattern>] [--workers <n>] [--update-snapshots] [--reporter <name>]\n',
+    'usage: testsurfer test [paths...] [--grep <pattern>] [--workers <n>] [--update-snapshots] [--reporter <name>] [--project <name>]\n',
   );
   process.exit(code);
 }

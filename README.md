@@ -1,6 +1,6 @@
 # testsurfer
 
-**Your Playwright tests on a 10 MB install instead of 300 MB.**
+**Your Playwright tests on a 13 MB install instead of 300+ MB.**
 
 testsurfer runs end-to-end tests with Playwright's API on the WebKit engine your OS already ships. There is no browser download: `npm install` and you are testing.
 
@@ -9,7 +9,9 @@ npm install -D testsurfer
 npx testsurfer test
 ```
 
-That command runs an existing Playwright suite as it is. `@playwright/test` imports resolve to testsurfer, and `playwright.config.*` is read, including `webServer`, `globalSetup` and `baseURL`.
+That command runs an existing Playwright suite as it is. `@playwright/test` imports resolve to testsurfer, and `playwright.config.*` is read, including `webServer`, `globalSetup` and `baseURL`. [Switching a Playwright project](docs/switching.md) covers CI and what changes.
+
+![An unchanged Playwright project installed and run with testsurfer from a cold start](docs/demo/demo.gif)
 
 ## Write a test
 
@@ -44,7 +46,7 @@ Locators, auto-waiting, web-first assertions, fixtures, projects, routes, HAR, W
 
 | | testsurfer | Playwright |
 |---|---|---|
-| Install | ~10 MB | ~300 MB per browser |
+| Install | ~13 MB | 300+ MB per browser |
 | Browser download | none | required |
 | Launch | 3-11 ms | 0.4-2 s |
 | Engines | the OS web view | bundled Chromium, Firefox, WebKit |
@@ -70,6 +72,7 @@ macOS, Linux and Windows runners are supported.
 
 ## Documentation
 
+- [Switching a Playwright project](docs/switching.md): install, CI, what changes, keeping both
 - [Running tests](docs/running.md): the CLI, Playwright configs, the runner, options, CI, how it works
 - [API](docs/api.md): locators, actions, assertions, aria snapshots, the page, saved logins
 - [Network](docs/network.md): routes, events, WebSockets, HAR, popups and dialogs

@@ -2,7 +2,7 @@
 
 ## Running a Playwright suite
 
-`npx testsurfer test` runs an existing Playwright suite without edits: imports of `@playwright/test` resolve to testsurfer, and extensionless imports (`../fixtures`) resolve as Playwright's runner resolves them. It takes paths, `--grep`, `--workers` and `--update-snapshots`; with no paths it runs the `testDir` from `playwright.config.*`, else `./tests`. Node 22.18 or newer runs `.ts` test files directly.
+`npx testsurfer test` runs an existing Playwright suite without edits: imports of `@playwright/test` resolve to testsurfer, and extensionless imports (`../fixtures`) resolve as Playwright's runner resolves them. It takes paths, `--grep`, `--project`, `--workers`, `--update-snapshots` and `--reporter` (a node:test reporter); with no paths it runs the `testDir` from `playwright.config.*`, else `./tests`. Node 22.18 or newer runs `.ts` test files directly.
 
 From a `playwright.config.*` it takes `use.baseURL`, `use.testIdAttribute`, `use.viewport`, `use.actionTimeout` and `navigationTimeout`, `expect.timeout`, `outputDir` and the snapshot paths, with a WebKit project's `use` applied over the top level. It starts each `webServer` (or reuses one with `reuseExistingServer`), runs `globalSetup` before the tests and `globalTeardown` after, and passes environment variables the config or setup set on to the tests, as Playwright does. A `testsurfer.config.*` next to it overrides those options. A test file ends when its tests do, even if something left a timer running.
 
