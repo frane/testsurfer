@@ -10,6 +10,7 @@ use vs_protocol::Request;
 
 use crate::browser::Browser;
 use crate::emulation::{Geolocation, HttpCredentials, Media};
+use crate::recording::RecordVideo;
 use crate::storage::StorageState;
 use crate::error::{Error, Result};
 use crate::events::{self, BoxFuture, Event, Hub};
@@ -53,6 +54,8 @@ pub struct ContextOptions {
     pub media: Media,
     /// Cookies and localStorage to start with (`storage_state`).
     pub storage_state: Option<StorageState>,
+    /// Record every page to a WebM in a directory.
+    pub record_video: Option<RecordVideo>,
 }
 
 impl Default for ContextOptions {
@@ -75,6 +78,7 @@ impl Default for ContextOptions {
             http_credentials: None,
             media: Media::default(),
             storage_state: None,
+            record_video: None,
         }
     }
 }
@@ -93,6 +97,7 @@ pub(crate) struct ContextInner {
     pub(crate) init_scripts: std::sync::Mutex<Vec<String>>,
     /// Permissions granted so far (`grant_permissions` adds to them).
     pub(crate) granted: std::sync::Mutex<Vec<String>>,
+    pub(crate) record_video: Option<RecordVideo>,
 }
 
 /// A set of pages sharing cookies and storage. Cheap to clone.
@@ -118,7 +123,7 @@ impl BrowserContext {
         }
         let resp = browser.inner.wire.call(&req).await?;
         let session_id = resp.body.first().cloned().ok_or_else(|| Error::connection("vs_session_open returned no session id"))?;
-        let ctx = Self::make(browser, session_id, true, intercept);
+        let ctx = Self::make(browser, session_id, true, intercept, options.record_video.clone());
         if let Ok(mut g) = ctx.inner.granted.lock() {
             g.clone_from(&options.permissions);
         }
@@ -132,7 +137,7 @@ impl BrowserContext {
         Ok(ctx)
     }
 
-    fn make(browser: Browser, session_id: String, own: bool, events: bool) -> Self {
+    fn make(browser: Browser, session_id: String, own: bool, events: bool, record_video: Option<RecordVideo>) -> Self {
         Self {
             inner: Arc::new(ContextInner {
                 browser,
@@ -144,6 +149,7 @@ impl BrowserContext {
                 closed: AtomicBool::new(false),
                 init_scripts: std::sync::Mutex::new(Vec::new()),
                 granted: std::sync::Mutex::new(Vec::new()),
+                record_video,
             }),
         }
     }
@@ -151,7 +157,7 @@ impl BrowserContext {
     /// The browser's own session as a context.
     pub(crate) fn shared(browser: Browser) -> Self {
         let session_id = browser.inner.session_id.clone();
-        Self::make(browser, session_id, false, false)
+        Self::make(browser, session_id, false, false, None)
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {

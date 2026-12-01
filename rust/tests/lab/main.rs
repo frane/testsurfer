@@ -15,6 +15,7 @@ mod context;
 mod events;
 mod frames;
 mod locators;
+mod media;
 mod network;
 mod newer;
 

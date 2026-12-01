@@ -73,6 +73,8 @@ pub(crate) struct PageInner {
     pub(crate) init_scripts: StdMutex<Vec<String>>,
     /// Sockets, socket routes and workers (see `hooks`).
     pub(crate) hooks: StdMutex<crate::hooks::HookState>,
+    /// Its video, when the context records them.
+    pub(crate) recorder: StdMutex<crate::recording::Recorder>,
 }
 
 /// One page (a web view). Cheap to clone; every clone is the same page.
@@ -130,6 +132,9 @@ impl PageInner {
         self.set_token(&resp.token);
         self.register(&id);
         self.apply_viewport(&id).await?;
+        if let Some(rv) = self.context.inner.record_video.clone() {
+            self.begin_video(&id, &rv).await?;
+        }
         for s in &scripts {
             self.wire.call(&Request::new("vs_init_script").arg(id.clone()).arg(s.clone()).flag_value("session", self.session_id.clone())).await?;
         }
@@ -208,6 +213,7 @@ impl Page {
                 opener: StdMutex::new(None),
                 init_scripts: StdMutex::new(Vec::new()),
                 hooks: StdMutex::new(crate::hooks::HookState::default()),
+                recorder: StdMutex::new(crate::recording::Recorder::default()),
             }),
         }
     }
@@ -472,6 +478,7 @@ impl Page {
     pub async fn close(&self) -> Result<()> {
         self.inner.closed.store(true, Ordering::SeqCst);
         if let Some(id) = self.inner.page_id.lock().await.take() {
+            self.finish_video(&id).await;
             let _ = self.inner.wire.call(&Request::new("vs_close").arg(id).flag_value("session", self.inner.session_id.clone())).await;
         }
         Ok(())
