@@ -10,6 +10,7 @@ use vs_protocol::Request;
 
 use crate::browser::Browser;
 use crate::emulation::{Geolocation, HttpCredentials, Media};
+use crate::har::RecordHar;
 use crate::recording::RecordVideo;
 use crate::storage::StorageState;
 use crate::error::{Error, Result};
@@ -56,6 +57,8 @@ pub struct ContextOptions {
     pub storage_state: Option<StorageState>,
     /// Record every page to a WebM in a directory.
     pub record_video: Option<RecordVideo>,
+    /// Write the context's exchanges to a HAR when it closes.
+    pub record_har: Option<RecordHar>,
 }
 
 impl Default for ContextOptions {
@@ -79,6 +82,7 @@ impl Default for ContextOptions {
             media: Media::default(),
             storage_state: None,
             record_video: None,
+            record_har: None,
         }
     }
 }
@@ -98,6 +102,8 @@ pub(crate) struct ContextInner {
     /// Permissions granted so far (`grant_permissions` adds to them).
     pub(crate) granted: std::sync::Mutex<Vec<String>>,
     pub(crate) record_video: Option<RecordVideo>,
+    /// A HAR is recording; `close` writes it.
+    pub(crate) recording_har: AtomicBool,
 }
 
 /// A set of pages sharing cookies and storage. Cheap to clone.
@@ -134,6 +140,10 @@ impl BrowserContext {
         if let Some(state) = &options.storage_state {
             ctx.apply_storage_state(state).await?;
         }
+        if let Some(rec) = &options.record_har {
+            ctx.start_har(rec).await?;
+            ctx.inner.recording_har.store(true, Ordering::SeqCst);
+        }
         Ok(ctx)
     }
 
@@ -150,6 +160,7 @@ impl BrowserContext {
                 init_scripts: std::sync::Mutex::new(Vec::new()),
                 granted: std::sync::Mutex::new(Vec::new()),
                 record_video,
+                recording_har: AtomicBool::new(false),
             }),
         }
     }
@@ -276,6 +287,9 @@ impl BrowserContext {
         let pages: Vec<Page> = std::mem::take(&mut *self.inner.pages.lock().await);
         for p in pages {
             let _ = p.close().await;
+        }
+        if self.inner.recording_har.load(Ordering::SeqCst) {
+            self.stop_har().await?;
         }
         if self.inner.own {
             let _ = self.inner.browser.inner.wire.call(&Request::new("vs_session_close").arg(self.inner.session_id.clone())).await;
