@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 use vs_protocol::Request;
 
 use crate::browser::Browser;
+use crate::emulation::{Geolocation, HttpCredentials, Media};
 use crate::error::{Error, Result};
 use crate::events::{self, BoxFuture, Event, Hub};
 use crate::net::{Route, UrlMatcher};
@@ -26,11 +27,51 @@ pub struct ContextOptions {
     pub intercept: bool,
     /// Accept invalid TLS certificates.
     pub ignore_https_errors: bool,
+    /// `navigator.userAgent` and the User-Agent header.
+    pub user_agent: Option<String>,
+    /// `navigator.language`, Intl defaults and Accept-Language, e.g. `de-DE`.
+    pub locale: Option<String>,
+    /// Local time, an IANA zone such as `Asia/Tokyo`.
+    pub timezone_id: Option<String>,
+    /// Touch events and the coarse pointer media features.
+    pub has_touch: bool,
+    /// Lay pages out as a phone does (implies `has_touch`).
+    pub is_mobile: bool,
+    /// `false` runs no page script.
+    pub java_script_enabled: bool,
+    /// Drop the pages' Content-Security-Policy.
+    pub bypass_csp: bool,
+    pub geolocation: Option<Geolocation>,
+    /// Granted permissions, such as `geolocation`.
+    pub permissions: Vec<String>,
+    pub offline: bool,
+    /// Headers every request carries.
+    pub extra_http_headers: Vec<(String, String)>,
+    pub http_credentials: Option<HttpCredentials>,
+    /// Media features every page starts with.
+    pub media: Media,
 }
 
 impl Default for ContextOptions {
     fn default() -> Self {
-        Self { isolated: true, intercept: true, ignore_https_errors: false }
+        Self {
+            isolated: true,
+            intercept: true,
+            ignore_https_errors: false,
+            user_agent: None,
+            locale: None,
+            timezone_id: None,
+            has_touch: false,
+            is_mobile: false,
+            java_script_enabled: true,
+            bypass_csp: false,
+            geolocation: None,
+            permissions: Vec::new(),
+            offline: false,
+            extra_http_headers: Vec::new(),
+            http_credentials: None,
+            media: Media::default(),
+        }
     }
 }
 
@@ -46,6 +87,8 @@ pub(crate) struct ContextInner {
     pub(crate) closed: AtomicBool,
     /// Document-start scripts every page of the context gets.
     pub(crate) init_scripts: std::sync::Mutex<Vec<String>>,
+    /// Permissions granted so far (`grant_permissions` adds to them).
+    pub(crate) granted: std::sync::Mutex<Vec<String>>,
 }
 
 /// A set of pages sharing cookies and storage. Cheap to clone.
@@ -72,9 +115,13 @@ impl BrowserContext {
         let resp = browser.inner.wire.call(&req).await?;
         let session_id = resp.body.first().cloned().ok_or_else(|| Error::connection("vs_session_open returned no session id"))?;
         let ctx = Self::make(browser, session_id, true, intercept);
+        if let Ok(mut g) = ctx.inner.granted.lock() {
+            g.clone_from(&options.permissions);
+        }
         if intercept {
             events::start(&ctx);
         }
+        ctx.emulate(crate::emulation::initial(&options)).await?;
         Ok(ctx)
     }
 
@@ -89,6 +136,7 @@ impl BrowserContext {
                 hub: Hub::default(),
                 closed: AtomicBool::new(false),
                 init_scripts: std::sync::Mutex::new(Vec::new()),
+                granted: std::sync::Mutex::new(Vec::new()),
             }),
         }
     }

@@ -24,10 +24,15 @@ impl Lab {
 
 /// A browser with the fixture server as base URL, an isolated context, and a page in it.
 pub async fn lab() -> Lab {
+    lab_with(ContextOptions::default()).await
+}
+
+/// `lab()` with context options, as Playwright's `test.use`.
+pub async fn lab_with(options: ContextOptions) -> Lab {
     let browser = Browser::launch(LaunchOptions { base_url: Some(server::origin().to_string()), ..LaunchOptions::default() })
         .await
         .expect("launch: is the vibesurfer daemon reachable (TESTSURFER_VS)?");
-    let context = browser.new_context(ContextOptions::default()).await.expect("new context");
+    let context = browser.new_context(options).await.expect("new context");
     let page = context.new_page().await.expect("new page");
     Lab { browser, context, page }
 }

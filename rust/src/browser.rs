@@ -65,6 +65,7 @@ pub(crate) struct BrowserInner {
     pub version: String,
     contexts: Mutex<Vec<BrowserContext>>,
     default_context: Mutex<Option<BrowserContext>>,
+    closed: std::sync::atomic::AtomicBool,
 }
 
 /// A connection to the vibesurfer daemon with a session of its own.
@@ -102,6 +103,7 @@ impl Browser {
                 version,
                 contexts: Mutex::new(Vec::new()),
                 default_context: Mutex::new(None),
+                closed: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
@@ -126,9 +128,16 @@ impl Browser {
         slot.get_or_insert_with(|| BrowserContext::shared(self.clone())).clone()
     }
 
-    /// A new page in the browser's own session. `goto` loads a URL.
+    /// A new page in a new context of its own, as Playwright's
+    /// `browser.newPage`. `goto` loads a URL.
     pub async fn new_page(&self) -> Result<Page> {
-        self.default_context().await.new_page().await
+        self.new_context(ContextOptions::default()).await?.new_page().await
+    }
+
+    /// Whether the browser is open (`close` not called yet).
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        !self.inner.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The contexts this browser opened, the default one first.
@@ -140,6 +149,7 @@ impl Browser {
 
     /// Close every context and the session.
     pub async fn close(&self) -> Result<()> {
+        self.inner.closed.store(true, std::sync::atomic::Ordering::SeqCst);
         let contexts: Vec<BrowserContext> = std::mem::take(&mut *self.inner.contexts.lock().await);
         for ctx in contexts {
             let _ = ctx.close().await;

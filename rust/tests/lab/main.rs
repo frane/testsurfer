@@ -10,6 +10,7 @@ mod support;
 
 mod actions;
 mod assertions;
+mod context;
 mod events;
 mod frames;
 mod locators;
