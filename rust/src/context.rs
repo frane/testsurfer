@@ -1,4 +1,4 @@
-//! BrowserContext: a session with its own cookie and storage jar.
+//! `BrowserContext`: a session with its own cookie and storage jar.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,8 @@ use crate::page::Page;
 use crate::query::TextMatch;
 
 /// How to open a context.
+// Each bool mirrors a Playwright `browser.newContext` option of the same name.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct ContextOptions {
     /// Its own in-memory cookie and storage jar, discarded on close
@@ -55,7 +57,7 @@ pub struct ContextOptions {
     pub media: Media,
     /// Cookies and localStorage to start with (`storage_state`).
     pub storage_state: Option<StorageState>,
-    /// Record every page to a WebM in a directory.
+    /// Record every page to a `WebM` in a directory.
     pub record_video: Option<RecordVideo>,
     /// Write the context's exchanges to a HAR when it closes.
     pub record_har: Option<RecordHar>,

@@ -315,9 +315,8 @@ impl Hub {
         let page_routes = self
             .pages
             .lock()
-            .map(|p| p.values().filter_map(Weak::upgrade).any(|pg| pg.events.lock().map(|s| !s.routes.is_empty()).unwrap_or(false)))
-            .unwrap_or(false);
-        page_routes || self.state.lock().map(|s| !s.routes.is_empty()).unwrap_or(false)
+            .is_ok_and(|p| p.values().filter_map(Weak::upgrade).any(|pg| pg.events.lock().is_ok_and(|s| !s.routes.is_empty())));
+        page_routes || self.state.lock().is_ok_and(|s| !s.routes.is_empty())
     }
 
     /// The context's extra headers, then the pages'.
@@ -351,13 +350,11 @@ pub(crate) fn start(ctx: &BrowserContext) {
             let session = inner.session_id.clone();
             drop(inner);
             let req = WireRequest::new("vs_net_poll").flag_value("session", session).flag_value("wait-ms", POLL_WAIT_MS.to_string());
-            let lines = match wire.call(&req).await {
-                Ok(r) => r.body,
-                Err(_) => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
+            let Ok(resp) = wire.call(&req).await else {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
             };
+            let lines = resp.body;
             let Some(inner) = weak.upgrade() else { break };
             let ctx = BrowserContext { inner };
             for ev in parse_stream(&lines) {
@@ -409,65 +406,9 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
                     session_id: ctx.inner.session_id.clone(),
                 }),
             };
-            if let Some(f) = &from {
-                if let Ok(mut to) = f.inner.redirected_to.lock() {
-                    *to = Some(request.clone());
-                }
-            }
-            if let Ok(mut r) = hub.requests.lock() {
-                r.insert(id, (request.clone(), owners.iter().map(|(k, _)| k.clone()).collect()));
-            }
-            for (_, p) in &owners {
-                if let Ok(mut s) = p.inner.events.lock() {
-                    s.requests.push(request.clone());
-                    if s.requests.len() > REQUEST_CAP {
-                        s.requests.remove(0);
-                    }
-                }
-                EventState::deliver(&p.inner.events, &Event::Request(request.clone()));
-            }
-            EventState::deliver(&hub.state, &Event::Request(request.clone()));
-            if hub.routing.load(Ordering::SeqCst) {
-                let pages: Vec<Page> = if from.is_some() { Vec::new() } else { owners.into_iter().map(|(_, p)| p).collect() };
-                let ctx = ctx.clone();
-                let skip_routes = from.is_some();
-                tokio::spawn(async move { route(&ctx, request, pages, skip_routes, extended).await });
-            }
+            on_request(ctx, request, from.as_ref(), owners, extended);
         }
-        StreamEvent::Res { id, status, url, reason, headers } => {
-            let Some((request, owners)) = hub.requests.lock().ok().and_then(|r| r.get(&id).cloned()) else { return };
-            let response = Response {
-                inner: Arc::new(ResponseInner {
-                    id,
-                    url,
-                    status,
-                    status_text: reason,
-                    headers,
-                    from_service_worker: false,
-                    request: request.clone(),
-                    body: None,
-                }),
-            };
-            if let Ok(mut r) = request.inner.response.lock() {
-                *r = Some(response.clone());
-            }
-            let redirect = (300..400).contains(&status);
-            if redirect {
-                if let Some(loc) = response.header("location") {
-                    let next = crate::page::resolve_against(Some(response.url()), loc);
-                    if let Ok(mut r) = hub.redirects.lock() {
-                        r.insert(next, request.clone());
-                    }
-                }
-            } else if request.is_navigation_request() && request.inner.main_frame {
-                for owner in &owners {
-                    if let Ok(mut n) = hub.last_nav.lock() {
-                        n.insert(owner.clone(), response.clone());
-                    }
-                }
-            }
-            deliver_to(hub, &owners, &Event::Response(response));
-        }
+        StreamEvent::Res { id, status, url, reason, headers } => on_response(hub, id, status, url, reason, headers),
         StreamEvent::Fin { id } => {
             if let Some((request, owners)) = hub.requests.lock().ok().and_then(|mut r| r.remove(&id)) {
                 deliver_to(hub, &owners, &Event::RequestFinished(request));
@@ -481,23 +422,7 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
                 deliver_to(hub, &owners, &Event::RequestFailed(request));
             }
         }
-        StreamEvent::Page { opener, page, url } => {
-            let popup = Page::adopt(ctx.clone(), &page, &url);
-            if let Ok(mut p) = hub.popups.lock() {
-                p.push(page.clone());
-            }
-            if let Ok(mut p) = hub.pending_popup.lock() {
-                *p = Some(page.clone());
-            }
-            ctx.remember(&popup);
-            if let Some(o) = hub.page(&opener) {
-                if let Ok(mut slot) = popup.inner.opener.lock() {
-                    *slot = Some(Arc::downgrade(&o.inner));
-                }
-                EventState::deliver(&o.inner.events, &Event::Popup(popup.clone()));
-            }
-            EventState::deliver(&hub.state, &Event::Page(popup));
-        }
+        StreamEvent::Page { opener, page, url } => on_popup(ctx, &opener, &page, &url),
         StreamEvent::Close { page } => {
             if let Some(p) = hub.page(&page) {
                 p.mark_closed();
@@ -510,37 +435,18 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
             }
         }
         StreamEvent::Dialog { page, id, kind, message, default } => {
-            let browser = &ctx.inner.browser.inner;
             let dialog = Dialog {
                 id,
                 kind,
                 message,
                 default_value: default,
-                wire: browser.wire.clone(),
+                wire: ctx.inner.browser.inner.wire.clone(),
                 session_id: ctx.inner.session_id.clone(),
                 answered: Arc::new(AtomicBool::new(false)),
             };
-            let Some(p) = hub.page(&page) else { return };
-            let handler = p.inner.events.lock().ok().and_then(|mut s| {
-                let i = s.dialogs.iter().position(|_| true)?;
-                let (h, once) = s.dialogs[i].clone();
-                if once {
-                    s.dialogs.remove(i);
-                }
-                Some(h)
-            });
-            EventState::deliver(&p.inner.events, &Event::Dialog(dialog.clone()));
-            tokio::spawn(async move {
-                match handler {
-                    Some(h) => {
-                        let _ = h(dialog.clone()).await;
-                    }
-                    // No handler: dismissed, as Playwright does.
-                    None => {
-                        let _ = dialog.dismiss().await;
-                    }
-                }
-            });
+            if let Some(p) = hub.page(&page) {
+                on_dialog(&p, dialog);
+            }
         }
         StreamEvent::Download { page, id, filename, size, mime, url, error } => {
             let Some(p) = hub.page(&page) else { return };
@@ -551,6 +457,119 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
         }
         StreamEvent::Sw { info } => service_worker_response(ctx, &info),
     }
+}
+
+/// A new request: linked to the redirect it continues, kept, delivered
+/// to its pages and the context, then routed when routing is on.
+fn on_request(ctx: &BrowserContext, request: Request, from: Option<&Request>, owners: Vec<(String, Page)>, extended: bool) {
+    let hub = &ctx.inner.hub;
+    if let Some(f) = from {
+        if let Ok(mut to) = f.inner.redirected_to.lock() {
+            *to = Some(request.clone());
+        }
+    }
+    if let Ok(mut r) = hub.requests.lock() {
+        r.insert(request.inner.id, (request.clone(), owners.iter().map(|(k, _)| k.clone()).collect()));
+    }
+    for (_, p) in &owners {
+        if let Ok(mut s) = p.inner.events.lock() {
+            s.requests.push(request.clone());
+            if s.requests.len() > REQUEST_CAP {
+                s.requests.remove(0);
+            }
+        }
+        EventState::deliver(&p.inner.events, &Event::Request(request.clone()));
+    }
+    EventState::deliver(&hub.state, &Event::Request(request.clone()));
+    if hub.routing.load(Ordering::SeqCst) {
+        let pages: Vec<Page> = if from.is_some() { Vec::new() } else { owners.into_iter().map(|(_, p)| p).collect() };
+        let ctx = ctx.clone();
+        let skip_routes = from.is_some();
+        tokio::spawn(async move { route(&ctx, request, pages, skip_routes, extended).await });
+    }
+}
+
+/// A response to a known request: attached to it, noted as a redirect
+/// or a page's last navigation, and delivered.
+fn on_response(hub: &Hub, id: u64, status: u16, url: String, reason: String, headers: Headers) {
+    let Some((request, owners)) = hub.requests.lock().ok().and_then(|r| r.get(&id).cloned()) else { return };
+    let response = Response {
+        inner: Arc::new(ResponseInner {
+            id,
+            url,
+            status,
+            status_text: reason,
+            headers,
+            from_service_worker: false,
+            request: request.clone(),
+            body: None,
+        }),
+    };
+    if let Ok(mut r) = request.inner.response.lock() {
+        *r = Some(response.clone());
+    }
+    let redirect = (300..400).contains(&status);
+    if redirect {
+        if let Some(loc) = response.header("location") {
+            let next = crate::page::resolve_against(Some(response.url()), loc);
+            if let Ok(mut r) = hub.redirects.lock() {
+                r.insert(next, request.clone());
+            }
+        }
+    } else if request.is_navigation_request() && request.inner.main_frame {
+        for owner in &owners {
+            if let Ok(mut n) = hub.last_nav.lock() {
+                n.insert(owner.clone(), response.clone());
+            }
+        }
+    }
+    deliver_to(hub, &owners, &Event::Response(response));
+}
+
+/// A page the daemon opened as a popup: adopted, linked to its opener,
+/// and delivered to the opener and the context.
+fn on_popup(ctx: &BrowserContext, opener: &str, page: &str, url: &str) {
+    let hub = &ctx.inner.hub;
+    let popup = Page::adopt(ctx.clone(), page, url);
+    if let Ok(mut p) = hub.popups.lock() {
+        p.push(page.to_string());
+    }
+    if let Ok(mut p) = hub.pending_popup.lock() {
+        *p = Some(page.to_string());
+    }
+    ctx.remember(&popup);
+    if let Some(o) = hub.page(opener) {
+        if let Ok(mut slot) = popup.inner.opener.lock() {
+            *slot = Some(Arc::downgrade(&o.inner));
+        }
+        EventState::deliver(&o.inner.events, &Event::Popup(popup.clone()));
+    }
+    EventState::deliver(&hub.state, &Event::Page(popup));
+}
+
+/// A dialog on `p`: delivered, then answered by the page's first dialog
+/// handler, or dismissed when it has none.
+fn on_dialog(p: &Page, dialog: Dialog) {
+    let handler = p.inner.events.lock().ok().and_then(|mut s| {
+        let i = s.dialogs.iter().position(|_| true)?;
+        let (h, once) = s.dialogs[i].clone();
+        if once {
+            s.dialogs.remove(i);
+        }
+        Some(h)
+    });
+    EventState::deliver(&p.inner.events, &Event::Dialog(dialog.clone()));
+    tokio::spawn(async move {
+        match handler {
+            Some(h) => {
+                let _ = h(dialog.clone()).await;
+            }
+            // No handler: dismissed, as Playwright does.
+            None => {
+                let _ = dialog.dismiss().await;
+            }
+        }
+    });
 }
 
 /// A response a service worker built: a request and its response,

@@ -71,7 +71,7 @@ async fn cookies_clear_cookies_and_an_http_only_cookie() -> Result<()> {
     let names: Vec<String> = l.context.cookies(&[]).await?.into_iter().map(|c| c.name).collect();
     assert_eq!(names, vec!["ho".to_string()]);
     l.context.clear_cookies(CookieFilter::default()).await?;
-    assert!(l.context.cookies(&[]).await?.is_empty());
+    assert_eq!(l.context.cookies(&[]).await?, Vec::new());
     l.close().await;
     Ok(())
 }

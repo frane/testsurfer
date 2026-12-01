@@ -6,6 +6,7 @@
 //! vibesurfer` caches it too) and downloaded there on first use, with
 //! its checksum verified. `vs status` starts the daemon when none runs.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -186,7 +187,10 @@ fn checksum_for(sums: &str, asset: &str) -> Option<String> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 /// The daemon's address, starting the daemon if none answers there.

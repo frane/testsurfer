@@ -1,5 +1,5 @@
 //! Cookies of a context, read and written in the engine's jar
-//! (`vs_cookies`), HttpOnly ones included.
+//! (`vs_cookies`), `HttpOnly` ones included.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -148,7 +148,7 @@ fn goes_with(c: &Cookie, url: &str) -> bool {
     };
     let path_ok = path == c.path || (path.starts_with(&c.path) && (c.path.ends_with('/') || path[c.path.len()..].starts_with('/')));
     let loopback = host == "localhost" || host == "127.0.0.1" || host == "[::1]";
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)).unwrap_or(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     domain_ok && path_ok && !(c.secure && scheme != "https" && !loopback) && !(c.expires > 0 && c.expires < now)
 }
 
@@ -182,7 +182,7 @@ impl BrowserContext {
         self.jar("set", Some(&list)).await.map(|_| ())
     }
 
-    /// The context's cookies, HttpOnly included; with `urls`, only those
+    /// The context's cookies, `HttpOnly` included; with `urls`, only those
     /// that go with a request to one of them.
     pub async fn cookies(&self, urls: &[&str]) -> Result<Vec<Cookie>> {
         let all = self.jar("list", None).await?;

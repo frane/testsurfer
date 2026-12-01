@@ -2,54 +2,54 @@
 //! `page.evaluate("({ d }) => d.getUTCFullYear()", json!({ "d": js::date_ms(0) }))`.
 //!
 //! Results come back as their nearest JSON form (see the crate docs):
-//! a date as its ISO string, a BigInt as its decimal string.
+//! a date as its ISO string, a `BigInt` as its decimal string.
 
 use serde_json::{json, Value};
 
 /// The key that marks a value already in the page's tagged form.
 pub(crate) const RAW_KEY: &str = "$js";
 
-fn raw(tagged: Value) -> Value {
+fn raw(tagged: &Value) -> Value {
     json!({ RAW_KEY: tagged })
 }
 
 /// `undefined`.
 #[must_use]
 pub fn undefined() -> Value {
-    raw(json!({ "$t": "u" }))
+    raw(&json!({ "$t": "u" }))
 }
 
 /// A `Date` at `ms` milliseconds since the epoch.
 #[must_use]
 pub fn date_ms(ms: i64) -> Value {
-    raw(json!({ "$t": "d", "v": iso_from_ms(ms) }))
+    raw(&json!({ "$t": "d", "v": iso_from_ms(ms) }))
 }
 
 /// A `Date` from an ISO 8601 string, e.g. `2024-01-01T00:00:00.000Z`.
 #[must_use]
 pub fn date(iso: &str) -> Value {
-    raw(json!({ "$t": "d", "v": iso }))
+    raw(&json!({ "$t": "d", "v": iso }))
 }
 
 /// A `BigInt` from its decimal digits.
 #[must_use]
 pub fn bigint(digits: &str) -> Value {
-    raw(json!({ "$t": "b", "v": digits }))
+    raw(&json!({ "$t": "b", "v": digits }))
 }
 
 /// A `RegExp`.
 #[must_use]
 pub fn regex(source: &str, flags: &str) -> Value {
-    raw(json!({ "$t": "r", "v": [source, flags] }))
+    raw(&json!({ "$t": "r", "v": [source, flags] }))
 }
 
 /// `NaN`, `Infinity` or `-Infinity` (`f64` values JSON cannot hold).
 #[must_use]
 pub fn number(v: f64) -> Value {
     if v.is_nan() {
-        raw(json!({ "$t": "n", "v": "NaN" }))
+        raw(&json!({ "$t": "n", "v": "NaN" }))
     } else if v.is_infinite() {
-        raw(json!({ "$t": "n", "v": if v > 0.0 { "Infinity" } else { "-Infinity" } }))
+        raw(&json!({ "$t": "n", "v": if v > 0.0 { "Infinity" } else { "-Infinity" } }))
     } else {
         json!(v)
     }

@@ -100,6 +100,8 @@ impl Mouse {
     }
 
     /// Press the button where the pointer is.
+    // Stays async to mirror Playwright's mouse.down(), which returns a promise.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn down(&self) -> Result<()> {
         self.set_state(|p| p.pressed_at = Some(p.at));
         Ok(())

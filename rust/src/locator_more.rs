@@ -17,7 +17,7 @@ impl Locator {
     /// test id, then by role and name, then by text; this one otherwise.
     pub async fn normalize(&self) -> Result<Locator> {
         let page = &self.page;
-        let attr = page.inner.test_id_attribute.lock().map(|a| a.clone()).unwrap_or_else(|_| "data-testid".into());
+        let attr = page.inner.test_id_attribute.lock().map_or_else(|_| "data-testid".into(), |a| a.clone());
         if let Ok(Some(id)) = self.get_attribute(&attr).await {
             let l = page.get_by_test_id(id.as_str());
             if Self::unique(&l).await {
@@ -99,7 +99,9 @@ fn rand_suffix() -> u128 {
 }
 
 impl crate::page::Page {
-    /// PDF generation needs Chromium, as in Playwright on WebKit.
+    /// PDF generation needs Chromium, as in Playwright on `WebKit`.
+    // Stays async to mirror Playwright's page.pdf(), which returns a promise.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn pdf(&self) -> Result<Vec<u8>> {
         Err(Error::usage("page.pdf: PDF generation is only supported for Headless Chromium"))
     }

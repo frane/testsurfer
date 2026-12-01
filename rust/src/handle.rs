@@ -1,4 +1,4 @@
-//! JsHandle: a value that stays in the page, held by the test.
+//! `JsHandle`: a value that stays in the page, held by the test.
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;

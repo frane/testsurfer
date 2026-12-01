@@ -1,5 +1,6 @@
 //! Page: one web view in a context.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
@@ -295,22 +296,19 @@ impl Page {
             // Routes and extra headers set before the page existed hold requests now.
             hub.sync_routing(&self.inner.wire, &self.inner.session_id).await?;
         }
-        let id = match slot.as_ref() {
-            Some(id) => {
-                if let Ok(mut n) = hub.last_nav.lock() {
-                    n.remove(id);
-                }
-                let req = Request::new("vs_goto").arg(id.clone()).arg(url.clone()).flag_value("session", self.inner.session_id.clone());
-                let resp = self.inner.wire.call(&req).await.map_err(|e| navigation_error(&url, e))?;
-                self.inner.set_token(&resp.token);
-                self.inner.note_location(&url);
-                id.clone()
+        let id = if let Some(id) = slot.as_ref() {
+            if let Ok(mut n) = hub.last_nav.lock() {
+                n.remove(id);
             }
-            None => {
-                let id = self.inner.open_view(&url).await.map_err(|e| navigation_error(&url, e))?;
-                *slot = Some(id.clone());
-                id
-            }
+            let req = Request::new("vs_goto").arg(id.clone()).arg(url.clone()).flag_value("session", self.inner.session_id.clone());
+            let resp = self.inner.wire.call(&req).await.map_err(|e| navigation_error(&url, &e))?;
+            self.inner.set_token(&resp.token);
+            self.inner.note_location(&url);
+            id.clone()
+        } else {
+            let id = self.inner.open_view(&url).await.map_err(|e| navigation_error(&url, &e))?;
+            *slot = Some(id.clone());
+            id
         };
         drop(slot);
         // The engine reports the URL as loaded, which a redirect changes.
@@ -548,7 +546,7 @@ impl Page {
     /// Elements by test id (`data-testid`, or the launch option's attribute).
     #[must_use]
     pub fn get_by_test_id(&self, id: impl Into<TextMatch>) -> Locator {
-        let attr = self.inner.test_id_attribute.lock().map(|a| a.clone()).unwrap_or_else(|_| "data-testid".into());
+        let attr = self.inner.test_id_attribute.lock().map_or_else(|_| "data-testid".into(), |a| a.clone());
         self.root(Query::Attr { method: "getByTestId", attr, value: id.into(), exact: true })
     }
 }
@@ -564,10 +562,10 @@ fn truthy(v: &Value) -> bool {
 }
 
 /// A navigation failure as Playwright reports one.
-fn navigation_error(url: &str, e: Error) -> Error {
+fn navigation_error(url: &str, e: &Error) -> Error {
     match e.kind {
         ErrorKind::Daemon if e.daemon_code() == Some("TIMEOUT") => Error::timeout(format!("page.goto: Timeout exceeded navigating to \"{url}\"")),
-        _ => Error { message: format!("page.goto: {} navigating to \"{url}\"", e.message), ..e },
+        _ => Error { message: format!("page.goto: {} navigating to \"{url}\"", e.message), ..*e },
     }
 }
 
@@ -611,7 +609,7 @@ fn percent_encode(s: &str) -> String {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
             out.push(b as char);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out

@@ -186,31 +186,29 @@ fn role_attr(s: &str) -> Option<RoleAttr<'_>> {
     }
     let op = ["*=", "~=", "^=", "$=", "|=", "="].into_iter().find(|o| rest.starts_with(o))?;
     rest = rest[op.len()..].trim_start();
-    let (raw, after) = match rest.chars().next()? {
-        q @ ('"' | '\'' | '/') => {
-            let mut esc = false;
-            let mut end = None;
-            for (i, c) in rest.char_indices().skip(1) {
-                if esc {
-                    esc = false;
-                } else if c == '\\' {
-                    esc = true;
-                } else if c == q {
-                    end = Some(i);
-                    break;
-                }
+    let first = rest.chars().next()?;
+    let (raw, after) = if let q @ ('"' | '\'' | '/') = first {
+        let mut esc = false;
+        let mut end = None;
+        for (i, c) in rest.char_indices().skip(1) {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == q {
+                end = Some(i);
+                break;
             }
-            let end = end?;
-            let mut stop = end + 1;
-            if q == '/' {
-                stop += rest[stop..].chars().take_while(char::is_ascii_lowercase).count();
-            }
-            (rest[..stop].to_string(), &rest[stop..])
         }
-        _ => {
-            let len = rest.find(|c: char| c == ']' || c.is_whitespace()).unwrap_or(rest.len());
-            (rest[..len].to_string(), &rest[len..])
+        let end = end?;
+        let mut stop = end + 1;
+        if q == '/' {
+            stop += rest[stop..].chars().take_while(char::is_ascii_lowercase).count();
         }
+        (rest[..stop].to_string(), &rest[stop..])
+    } else {
+        let len = rest.find(|c: char| c == ']' || c.is_whitespace()).unwrap_or(rest.len());
+        (rest[..len].to_string(), &rest[len..])
     };
     let mut after = after.trim_start();
     let flag = match after.chars().next() {
@@ -250,7 +248,8 @@ fn role_part(body: &str) -> Result<Query, String> {
         let quoted = a.raw.as_deref().is_some_and(|r| r.starts_with(['"', '\'']));
         let value = a.raw.as_deref().map(|r| if quoted { unquote(r).0 } else { r.to_string() });
         if let Some(op) = a.op {
-            if op != "=" && !(a.key == "name" && op == "*=") && a.key != "name" {
+            // As testsurfer for Node: `=` everywhere, and `*=` on `name`.
+            if op != "=" && !(a.key == "name" && op == "*=") {
                 return Err(format!("Error: cannot use {op} in attribute with non-string matching value"));
             }
         }
@@ -323,8 +322,7 @@ fn engine_name(part: &str) -> Option<(&str, &str)> {
     let after = part[len..].trim_start();
     let body = after.strip_prefix('=')?;
     let valid = match name.split_once(':') {
-        None => true,
-        Some((_, "light")) => true,
+        None | Some((_, "light")) => true,
         Some(_) => false,
     };
     valid.then_some((name, body))
@@ -399,6 +397,10 @@ mod tests {
         assert!(matches!(&bad.0[0].query, Query::Invalid { message, .. } if message.contains("only supported for roles")));
         let bad = steps("role=button[foo=1]");
         assert!(matches!(&bad.0[0].query, Query::Invalid { message, .. } if message.contains("Unknown attribute \"foo\"")));
+        // `*=` is the one other operator `name` takes; `^=` is refused, as in Node.
+        assert_eq!(describe("role=button[name*=\"O\"]"), "getByRole('button', { name: 'O' })");
+        let bad = steps("role=button[name^=\"O\"]");
+        assert!(matches!(&bad.0[0].query, Query::Invalid { message, .. } if message.contains("cannot use ^=")));
     }
 
     #[test]

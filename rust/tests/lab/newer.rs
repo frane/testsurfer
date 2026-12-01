@@ -34,7 +34,7 @@ async fn page_local_storage_and_session_storage() -> Result<()> {
     page.session_storage().set_item("s", "1").await?;
     assert_eq!(page.session_storage().items().await?.iter().find(|i| i.name == "s").map(|i| i.value.as_str()), Some("1"));
     page.local_storage().clear().await?;
-    assert!(page.local_storage().items().await?.is_empty());
+    assert_eq!(page.local_storage().items().await?, Vec::new());
     l.close().await;
     Ok(())
 }

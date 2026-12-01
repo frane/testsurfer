@@ -37,13 +37,10 @@ jobs:
         run: cat ~/.vibesurfer/daemon.log 2>/dev/null || echo "no daemon log"
 
   # The Rust crate (rust/): lints, unit tests, and the lab on the pinned
-  # vibesurfer, as the Node package runs it.
+  # vibesurfer. Linux only: the daemon underneath is tested on all three
+  # OSes in vibesurfer's own CI, and macOS minutes cost ten times more.
   rust:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, ubuntu-24.04, windows-2025]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: rust

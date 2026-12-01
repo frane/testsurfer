@@ -166,7 +166,7 @@ impl Browser {
     }
 }
 
-/// The version and capability flags from vs_status's `daemon` line.
+/// The version and capability flags from `vs_status`'s `daemon` line.
 fn daemon_line(body: &[String]) -> (String, Vec<String>) {
     let mut version = String::new();
     let mut flags = Vec::new();

@@ -31,7 +31,7 @@ pub(crate) struct Response {
 }
 
 impl Response {
-    /// The JSON of a `result=` line (vs_engine, vs_locate, vs_inspect eval).
+    /// The JSON of a `result=` line (`vs_engine`, `vs_locate`, `vs_inspect` eval).
     pub(crate) fn result_line(&self) -> Option<&str> {
         self.body.iter().find_map(|l| l.strip_prefix("result="))
     }

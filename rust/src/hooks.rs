@@ -1,4 +1,4 @@
-//! WebSockets, workers and file choosers, from what the page shims
+//! `WebSockets`, workers and file choosers, from what the page shims
 //! report on the session stream (vibesurfer's `engine/shims`):
 //! `ws*` rows for sockets (and routed sockets the client answers),
 //! `worker` / `workerClose`, and `filechooser`. Calls back into the
@@ -103,10 +103,8 @@ impl WebSocket {
     }
 
     fn push(&self, e: WsEvent) {
-        if matches!(e, WsEvent::Close) {
-            if self.inner.closed.swap(true, Ordering::SeqCst) {
-                return;
-            }
+        if matches!(e, WsEvent::Close) && self.inner.closed.swap(true, Ordering::SeqCst) {
+            return;
         }
         if let Ok(mut h) = self.inner.history.lock() {
             h.push(e);
@@ -267,7 +265,7 @@ impl WebSocketRoute {
         self.inner.on_close.lock().ok()?.clone()
     }
 
-    async fn from_page(&self, m: WsPayload) -> Result<()> {
+    async fn on_page_message(&self, m: WsPayload) -> Result<()> {
         if let Some(h) = self.message_handler() {
             h(m).await
         } else if let Some(s) = self.server() {
@@ -277,7 +275,7 @@ impl WebSocketRoute {
         }
     }
 
-    async fn from_server(&self, m: WsPayload) -> Result<()> {
+    async fn on_server_message(&self, m: WsPayload) -> Result<()> {
         match self.server().and_then(|s| s.message_handler()) {
             Some(h) => h(m).await,
             None => self.send(m).await,
@@ -441,7 +439,7 @@ impl Page {
         self.inner.hooks.lock().ok()?.workers.get(&id).cloned()
     }
 
-    /// Answer the page's WebSockets whose URL matches with `handler`
+    /// Answer the page's `WebSockets` whose URL matches with `handler`
     /// instead of the server (later routes go first).
     pub async fn route_web_socket<F, Fut>(&self, url: impl Into<TextMatch>, handler: F) -> Result<()>
     where
@@ -498,6 +496,34 @@ impl Page {
 pub(crate) fn hook_event(page: &Page, e: &Value) -> bool {
     let t = e.get("t").and_then(Value::as_str).unwrap_or_default();
     let id = e.get("id").and_then(Value::as_u64).unwrap_or(0);
+    if t.starts_with("ws") {
+        return socket_event(page, t, id, e);
+    }
+    let state = &page.inner.events;
+    match t {
+        "worker" => {
+            let w = Worker { page: page.clone(), id, url: e.get("url").and_then(Value::as_str).unwrap_or_default().to_string() };
+            if let Ok(mut h) = page.inner.hooks.lock() {
+                h.workers.insert(id, w.clone());
+            }
+            EventState::deliver(state, &Event::Worker(w));
+        }
+        "workerClose" => {
+            if let Ok(mut h) = page.inner.hooks.lock() {
+                h.workers.remove(&id);
+            }
+        }
+        "filechooser" => {
+            let fc = FileChooser { page: page.clone(), id, multiple: e.get("multiple").and_then(Value::as_bool).unwrap_or(false) };
+            EventState::deliver(state, &Event::FileChooser(fc));
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A WebSocket shim row (type `t`, socket `id`). Returns false for an unknown type.
+fn socket_event(page: &Page, t: &str, id: u64, e: &Value) -> bool {
     let d = || WsPayload::from_wire(e.get("d"));
     let code = e.get("code").and_then(Value::as_u64).and_then(|c| u16::try_from(c).ok());
     let reason = e.get("reason").and_then(Value::as_str).map(str::to_string);
@@ -528,36 +554,14 @@ pub(crate) fn hook_event(page: &Page, e: &Value) -> bool {
                 ws.push(WsEvent::Close);
             }
         }
-        "wsRouted" => {
-            let url = e.get("url").and_then(Value::as_str).unwrap_or_default().to_string();
-            let route = WebSocketRoute::new(page.clone(), id, &url, false);
-            let ws = WebSocket::new(&url);
-            let handler = page.inner.hooks.lock().ok().and_then(|mut h| {
-                h.sockets.insert(id, ws.clone());
-                h.routed.insert(id, route.clone());
-                h.routes.iter().find(|(m, _)| m.matches(&url)).map(|(_, f)| f.clone())
-            });
-            EventState::deliver(state, &Event::WebSocket(ws));
-            let page = page.clone();
-            tokio::spawn(async move {
-                let _ = page.ws_call("wsOpen", json!([id])).await;
-                match handler {
-                    Some(h) => {
-                        let _ = h(route).await;
-                    }
-                    None => {
-                        let _ = route.connect_to_server();
-                    }
-                }
-            });
-        }
+        "wsRouted" => routed_socket(page, id, e.get("url").and_then(Value::as_str).unwrap_or_default()),
         "wsPageSend" => {
             if let Some(ws) = page.socket(id) {
                 ws.push(WsEvent::FrameSent(d()));
             }
             if let Some(r) = page.routed(id) {
                 let m = d();
-                tokio::spawn(async move { r.from_page(m).await });
+                tokio::spawn(async move { r.on_page_message(m).await });
             }
         }
         "wsPageClose" => {
@@ -571,7 +575,7 @@ pub(crate) fn hook_event(page: &Page, e: &Value) -> bool {
         "wsServerMsg" => {
             if let Some(r) = page.routed(id) {
                 let m = d();
-                tokio::spawn(async move { r.from_server(m).await });
+                tokio::spawn(async move { r.on_server_message(m).await });
             }
         }
         "wsServerClose" => {
@@ -580,23 +584,32 @@ pub(crate) fn hook_event(page: &Page, e: &Value) -> bool {
             }
         }
         "wsServerOpen" | "wsServerError" => {}
-        "worker" => {
-            let w = Worker { page: page.clone(), id, url: e.get("url").and_then(Value::as_str).unwrap_or_default().to_string() };
-            if let Ok(mut h) = page.inner.hooks.lock() {
-                h.workers.insert(id, w.clone());
-            }
-            EventState::deliver(state, &Event::Worker(w));
-        }
-        "workerClose" => {
-            if let Ok(mut h) = page.inner.hooks.lock() {
-                h.workers.remove(&id);
-            }
-        }
-        "filechooser" => {
-            let fc = FileChooser { page: page.clone(), id, multiple: e.get("multiple").and_then(Value::as_bool).unwrap_or(false) };
-            EventState::deliver(state, &Event::FileChooser(fc));
-        }
         _ => return false,
     }
     true
+}
+
+/// A socket the page opened while routing is on: kept, delivered, then
+/// handed to the first route matching `url`, or connected to the server.
+fn routed_socket(page: &Page, id: u64, url: &str) {
+    let route = WebSocketRoute::new(page.clone(), id, url, false);
+    let ws = WebSocket::new(url);
+    let handler = page.inner.hooks.lock().ok().and_then(|mut h| {
+        h.sockets.insert(id, ws.clone());
+        h.routed.insert(id, route.clone());
+        h.routes.iter().find(|(m, _)| m.matches(url)).map(|(_, f)| f.clone())
+    });
+    EventState::deliver(&page.inner.events, &Event::WebSocket(ws));
+    let page = page.clone();
+    tokio::spawn(async move {
+        let _ = page.ws_call("wsOpen", json!([id])).await;
+        match handler {
+            Some(h) => {
+                let _ = h(route).await;
+            }
+            None => {
+                let _ = route.connect_to_server();
+            }
+        }
+    });
 }

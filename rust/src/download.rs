@@ -107,6 +107,8 @@ impl Download {
     }
 
     /// Remove the fetched file.
+    // Stays async to mirror Playwright's download.delete(), which returns a promise.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn delete(&self) -> Result<()> {
         if let Some(p) = self.inner.saved.get() {
             let _ = std::fs::remove_file(p);

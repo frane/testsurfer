@@ -11,7 +11,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::page::PageInner;
 use crate::serialize::decode;
 
-/// The longest single vs_locate wait; longer ones are several, so each
+/// The longest single `vs_locate` wait; longer ones are several, so each
 /// stays inside the wire's request timeout.
 const LOCATE_CHUNK: Duration = Duration::from_secs(30);
 
@@ -25,7 +25,7 @@ pub(crate) struct PageError {
 }
 
 impl PageError {
-    /// As Playwright prints a page exception: "TypeError: Load failed".
+    /// As Playwright prints a page exception: `TypeError: Load failed`.
     fn into_error(self) -> Error {
         let message = match self.name.as_deref() {
             Some(n) if n != "Error" && !n.is_empty() => format!("{n}: {}", self.message),
@@ -45,17 +45,11 @@ pub(crate) struct LocateReply {
     pub v: Value,
     #[serde(default)]
     pub n: Option<u64>,
-    /// Preview of the element.
-    #[serde(default)]
-    pub p: Option<String>,
     /// Why the element was not ready.
     #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
     pub strict: Vec<String>,
-    /// The handler whose locator showed up.
-    #[serde(default)]
-    pub i: Option<usize>,
     #[serde(default)]
     pub timeout: bool,
     /// An assertion's last reading, decoded.
@@ -99,11 +93,6 @@ impl LocateRequest {
 
     pub(crate) fn many(mut self) -> Self {
         self.many = true;
-        self
-    }
-
-    pub(crate) fn first(mut self) -> Self {
-        self.first = true;
         self
     }
 }

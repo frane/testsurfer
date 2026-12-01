@@ -39,32 +39,32 @@ impl From<&str> for ClockTime {
 /// `2024-02-02T08:00:00Z` (or with an offset or fraction) as Unix milliseconds.
 fn iso_millis(s: &str) -> Option<i64> {
     let (date, rest) = s.split_once('T').unwrap_or((s, "00:00:00Z"));
-    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, mo, da) = (d.next()??, d.next()??, d.next()??);
+    let mut ymd = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (year, month, day) = (ymd.next()??, ymd.next()??, ymd.next()??);
     let (time, offset_min) = if let Some(t) = rest.strip_suffix('Z') {
         (t, 0)
     } else if let Some(i) = rest.rfind(['+', '-']) {
-        let (t, o) = rest.split_at(i);
-        let sign = if o.starts_with('-') { -1 } else { 1 };
-        let mut hm = o[1..].split(':').map(|p| p.parse::<i64>().ok());
-        (t, sign * (hm.next()?? * 60 + hm.next().flatten().unwrap_or(0)))
+        let (clock, offset) = rest.split_at(i);
+        let sign = if offset.starts_with('-') { -1 } else { 1 };
+        let mut hm = offset[1..].split(':').map(|p| p.parse::<i64>().ok());
+        (clock, sign * (hm.next()?? * 60 + hm.next().flatten().unwrap_or(0)))
     } else {
         (rest, 0)
     };
-    let mut t = time.split(':');
-    let h: i64 = t.next()?.parse().ok()?;
-    let mi: i64 = t.next().unwrap_or("0").parse().ok()?;
-    let sec: f64 = t.next().unwrap_or("0").parse().ok()?;
+    let mut hms = time.split(':');
+    let hour: i64 = hms.next()?.parse().ok()?;
+    let minute: i64 = hms.next().unwrap_or("0").parse().ok()?;
+    let sec: f64 = hms.next().unwrap_or("0").parse().ok()?;
     // Days from the civil date (Howard Hinnant's algorithm).
-    let (yy, m) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
+    let (yy, mm) = if month <= 2 { (year - 1, month + 9) } else { (year, month - 3) };
     let era = yy.div_euclid(400);
     let yoe = yy - era * 400;
-    let doy = (153 * m + 2) / 5 + da - 1;
+    let doy = (153 * mm + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     #[allow(clippy::cast_possible_truncation)]
     let ms = (sec * 1000.0).round() as i64;
-    Some(((days * 24 + h) * 60 + mi - offset_min) * 60_000 + ms)
+    Some(((days * 24 + hour) * 60 + minute - offset_min) * 60_000 + ms)
 }
 
 impl ClockTime {

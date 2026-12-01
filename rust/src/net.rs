@@ -341,7 +341,7 @@ impl Route {
     }
 
     pub(crate) fn settled(&self) -> Settled {
-        self.inner.state.lock().map(|s| *s).unwrap_or(Settled::Decided)
+        self.inner.state.lock().map_or(Settled::Decided, |s| *s)
     }
 
     fn call(&self, primitive: &str) -> WireRequest {
@@ -518,9 +518,8 @@ pub(crate) fn parse_stream(lines: &[String]) -> Vec<StreamEvent> {
     let mut out: Vec<StreamEvent> = Vec::new();
     for line in lines {
         if let Some(h) = line.strip_prefix("h ") {
-            match out.last_mut() {
-                Some(StreamEvent::Req { headers, .. } | StreamEvent::Res { headers, .. }) => add_header(headers, h),
-                _ => {}
+            if let Some(StreamEvent::Req { headers, .. } | StreamEvent::Res { headers, .. }) = out.last_mut() {
+                add_header(headers, h);
             }
             continue;
         }

@@ -2,6 +2,8 @@
 //! reads in messages (Playwright's notation, as the Node client prints
 //! it), and the wire form vibesurfer's page engine resolves.
 
+use std::fmt::Write as _;
+
 use serde_json::{json, Map, Value};
 
 /// A text to match: a string, or a JavaScript regular expression (the
@@ -352,7 +354,7 @@ pub(crate) enum Query {
     Label { text: TextMatch, exact: bool },
     Css { selector: String, light: bool },
     Xpath(String),
-    /// get_by_test_id / placeholder / alt / title, and `id=`-style engines.
+    /// `get_by_test_id` / placeholder / alt / title, and `id=`-style engines.
     Attr { method: &'static str, attr: String, value: TextMatch, exact: bool },
     And(Chain, Chain),
     Or(Chain, Chain),
@@ -371,7 +373,7 @@ pub(crate) enum Query {
 pub(crate) struct Step {
     pub query: Query,
     pub filters: Vec<Filter>,
-    /// nth(); negative counts from the end (last() is -1).
+    /// `nth()`; negative counts from the end (`last()` is -1).
     pub index: Option<i64>,
     /// The marked part of a `*css=` capture selector.
     pub capture: bool,
@@ -459,7 +461,9 @@ impl Chain {
                 None => {}
                 Some(0) => part.push_str(".first()"),
                 Some(-1) => part.push_str(".last()"),
-                Some(i) => part.push_str(&format!(".nth({i})")),
+                Some(i) => {
+                    let _ = write!(part, ".nth({i})");
+                }
             }
             if out.is_empty() {
                 out = part.trim_start_matches('.').to_string();

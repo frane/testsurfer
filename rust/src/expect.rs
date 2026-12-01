@@ -344,18 +344,23 @@ pub struct TextOptions {
 
 impl LocatorAssertions {
     /// The opposite assertion.
+    // Mirrors Playwright's expect(locator).not; it is not std::ops::Not.
+    #[allow(clippy::should_implement_trait)]
+    #[must_use]
     pub fn not(mut self) -> Self {
         self.negated = !self.negated;
         self
     }
 
     /// Poll this long instead of the expect timeout.
+    #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
     }
 
     /// A message printed above the failure.
+    #[must_use]
     pub fn with_message(mut self, message: &str) -> Self {
         self.message = Some(message.to_string());
         self
@@ -701,11 +706,15 @@ pub struct PageAssertions {
 }
 
 impl PageAssertions {
+    // Mirrors Playwright's expect(page).not; it is not std::ops::Not.
+    #[allow(clippy::should_implement_trait)]
+    #[must_use]
     pub fn not(mut self) -> Self {
         self.negated = !self.negated;
         self
     }
 
+    #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -715,9 +724,9 @@ impl PageAssertions {
     /// passes, or fails when negated. The test runs in the page, so a
     /// pattern is a JavaScript regular expression, as everywhere else.
     async fn poll(&self, spec: Spec, expr: String) -> Result<()> {
+        const BACKOFF: [u64; 6] = [0, 20, 50, 100, 100, 250];
         let budget = self.timeout.unwrap_or_else(|| self.page.inner.timeouts().expect);
         let deadline = tokio::time::Instant::now() + budget;
-        const BACKOFF: [u64; 6] = [0, 20, 50, 100, 100, 250];
         let mut last = None;
         for attempt in 0usize.. {
             if let Ok((v, pass)) = self.page.evaluate::<(String, bool)>(&expr, Value::Null).await {
@@ -739,7 +748,7 @@ impl PageAssertions {
     pub async fn to_have_url(&self, expected: impl Into<TextMatch>) -> Result<()> {
         let expected = match expected.into() {
             TextMatch::Text(s) => TextMatch::Text(self.page.resolve_url(&s)),
-            re => re,
+            re @ TextMatch::Regex { .. } => re,
         };
         let spec = Spec::new("toHaveURL", "expected", show_text(&expected));
         self.poll(spec, page_test("location.href", &expected, false)).await

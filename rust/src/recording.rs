@@ -1,4 +1,4 @@
-//! Videos and screencasts: `vs_record` writes WebM in the daemon;
+//! Videos and screencasts: `vs_record` writes `WebM` in the daemon;
 //! screencast frames are screenshots; chapters and overlays are page
 //! elements in a top layer.
 
@@ -16,7 +16,7 @@ use crate::page::Page;
 
 const RECORD_FPS: &str = "25";
 
-/// `record_video`: every page of the context is recorded to a WebM in `dir`.
+/// `record_video`: every page of the context is recorded to a `WebM` in `dir`.
 #[derive(Debug, Clone)]
 pub struct RecordVideo {
     pub dir: PathBuf,

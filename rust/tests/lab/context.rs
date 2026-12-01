@@ -147,7 +147,7 @@ async fn is_mobile_lays_a_page_without_a_viewport_tag_out_980_px_wide() -> Resul
 #[tokio::test]
 async fn browser_version_and_connection() -> Result<()> {
     let l = lab().await;
-    assert!(!l.browser.version().is_empty());
+    assert_ne!(l.browser.version(), "");
     assert!(l.browser.is_connected());
     l.close().await;
     Ok(())

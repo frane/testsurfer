@@ -207,7 +207,7 @@ impl Locator {
 
     #[must_use]
     pub fn get_by_test_id(&self, id: impl Into<TextMatch>) -> Self {
-        let attr = self.page.inner.test_id_attribute.lock().map(|a| a.clone()).unwrap_or_else(|_| "data-testid".into());
+        let attr = self.page.inner.test_id_attribute.lock().map_or_else(|_| "data-testid".into(), |a| a.clone());
         self.with(self.chain.then(Step::of(Query::Attr { method: "getByTestId", attr, value: id.into(), exact: true })))
     }
 

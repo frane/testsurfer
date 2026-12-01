@@ -1,6 +1,6 @@
 //! End-to-end tests for the web, with Playwright's locators, actions and
-//! web-first assertions, on the web view the OS already ships: WKWebView
-//! on macOS, WebKitGTK on Linux, WebView2 on Windows. No browser download.
+//! web-first assertions, on the web view the OS already ships: `WKWebView`
+//! on macOS, `WebKitGTK` on Linux, `WebView2` on Windows. No browser download.
 //!
 //! testsurfer drives a local [vibesurfer](https://github.com/frane/vibesurfer)
 //! daemon, fetched and started on first use. Locators resolve and wait in
