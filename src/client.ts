@@ -422,8 +422,32 @@ export class WireClient {
     return WireClient.connect({ ...this.opts, socketPath: this.socketPath() });
   }
 
+  /** Side connections not in use, for callAside(). */
+  private idle: WireClient[] = [];
+  private aside = new Set<WireClient>();
+
+  /**
+   * call() on a connection of its own. A request the daemon blocks on
+   * (a locator wait) must not hold up the calls queued behind it on
+   * this connection, such as the evaluate that makes the wait succeed.
+   */
+  async callAside(primitive: string, args: string[] = [], flags: Flags = {}, opts: CallOptions = {}): Promise<WireResponse> {
+    if (this.closed) throw new Error('client closed');
+    const side = this.idle.pop() ?? (await this.sibling());
+    this.aside.add(side);
+    try {
+      return await side.call(primitive, args, flags, opts);
+    } finally {
+      this.aside.delete(side);
+      if (this.closed) side.close();
+      else this.idle.push(side);
+    }
+  }
+
   close(): void {
     this.closed = true;
     this.failAll(new Error('client closed'));
+    for (const side of [...this.idle, ...this.aside]) side.close();
+    this.idle = [];
   }
 }

@@ -41,7 +41,7 @@ import { PageEvents, type EventsHost } from './events.ts';
 import { PageHooks, type HooksHost } from './page-hooks.ts';
 import { PageSession, type Button, type SessionHost } from './page-session.ts';
 import { PageNavigation, type NavigationHost } from './page-navigation.ts';
-import { PageEngine, type EngineHost } from './page-engine.ts';
+import { PageEngine, type EngineHost, type LocateReply, type LocateRequest } from './page-engine.ts';
 import { PageRecorder } from './page-recording.ts';
 import { SelectorShortcuts } from './page-selectors.ts';
 import { ADD_SCRIPT_TAG_JS, ADD_STYLE_TAG_JS, CONTENT_JS, coverageApi, GC_PRESSURE_JS, webStorage } from './page-scripts.ts';
@@ -862,9 +862,30 @@ export class Page {
     return this.engine.engineCall(body, frame);
   }
 
-  /** @internal One locator-engine request (see src/injected/). `fn` is a function source passed alongside. */
-  async engineRun<T>(req: Record<string, unknown>, fn?: string): Promise<T> {
+  /** @internal One locator request without waiting (vs_locate). `fn` is a function source passed alongside. */
+  async engineRun<T>(req: LocateRequest, fn?: string): Promise<T> {
     return this.engine.engineRun<T>(req, fn);
+  }
+
+  /**
+   * @internal A locator request the daemon waits on (vs_locate) until
+   * the element is ready, more than one matches, or `timeout` runs out
+   * (0: no limit). Locator handlers whose locator shows up meanwhile
+   * run here, and the wait goes on.
+   */
+  async locateWaiting(req: LocateRequest, timeout: number, fn?: string): Promise<LocateReply> {
+    const deadline = timeout > 0 ? Date.now() + timeout : Infinity;
+    for (;;) {
+      const armed = this.locatorHandlers.armed();
+      const left = deadline === Infinity ? 0 : Math.max(1, deadline - Date.now());
+      const r = await this.engine.locate(req, { fn, wait: true, timeout: left, handlers: armed.map((h) => h.locator.wire()) });
+      if (r.k !== 'handler') return r;
+      const h = armed[r.i ?? -1];
+      if (h && !(await this.locatorHandlers.runArmed(h, deadline === Infinity ? Date.now() + this.timeouts.action : deadline))) {
+        // The handled overlay stayed: the wait times out as Playwright's does.
+        return { k: 'none', timeout: true };
+      }
+    }
   }
 
   /** @internal page.evaluate() inside a cross-origin subframe, addressed by URL. */

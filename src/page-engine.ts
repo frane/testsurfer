@@ -1,28 +1,24 @@
 /**
  * Running code in the page: plain evaluation through vs_inspect, and
- * calls into the page-side engine (src/injected/), which is installed
- * on first use in each document. The Page owns one and delegates
- * evaluate(), evaluateHandle(), waitForFunction() and the engine calls
- * locators make.
+ * calls into the page engine vibesurfer installs in each document
+ * (vs_engine for one call, vs_locate for locator requests, which the
+ * daemon retries until the element is ready). The Page owns one and
+ * delegates evaluate(), evaluateHandle(), waitForFunction() and the
+ * engine calls locators make.
  */
 
 import type { WireClient } from './client.ts';
 import { ElementHandle } from './element-handle.ts';
 import type { PageEvents } from './events.ts';
 import { JSHandle } from './handle.ts';
-import { ENGINE_SOURCE } from './injected.gen.ts';
 import type { Page } from './page.ts';
 import { FRAMES_CALL } from './page-frames.ts';
 import type { PageSession } from './page-session.ts';
 import { sleep } from './retry.ts';
-import { deserializeValue, serializeValue, SERIALIZE_JS } from './serialize.ts';
+import { deserializeValue, serializeValue } from './serialize.ts';
 
-/** The engine install expression: defines window.__tse and yields it. */
-const ENGINE_JS = `(${ENGINE_SOURCE})(${SERIALIZE_JS})`;
-
-/** What an engine call returns (E.exec / E.take in src/injected/ops.ts). */
-interface EngineReply {
-  v?: unknown;
+/** Page state every engine reply carries. */
+interface PageState {
   /** location.href when the call returned. */
   u?: string;
   /** A service worker controls the page. */
@@ -30,16 +26,50 @@ interface EngineReply {
   /** The page's iframe count. */
   fc?: number;
   e?: { name?: string; message: string; stack?: string };
-  /** Still pending: poll E.take(p). */
-  p?: number;
+  /** The document went away under the call (a navigation). */
   gone?: boolean;
-  noengine?: boolean;
 }
 
-/** Backoff between polls for a pending engine result: fast first, then easing off. */
-const takeDelay = (attempt: number) => (attempt < 5 ? 2 : attempt < 20 ? 10 : 25);
+/** What vs_engine answers. */
+interface EngineReply extends PageState {
+  v?: unknown;
+}
+
+/** What vs_locate answers. */
+export interface LocateReply extends PageState {
+  k?: 'ok' | 'none' | 'strict' | 'retry' | 'handler';
+  /** The op's result (k: ok), deserialized. */
+  v?: unknown;
+  /** Elements matched. */
+  n?: number;
+  /** Preview of the element a one-element op ran on. */
+  p?: string;
+  /** What the element was not yet (k: retry). */
+  why?: string;
+  /** Previews of the matches (k: strict). */
+  strict?: string[];
+  /** Which handler's locator showed up (k: handler). */
+  i?: number;
+  /** The wait ran out; the rest is the last attempt. */
+  timeout?: boolean;
+}
+
+/** A locator request: the chain, the op, its arguments. */
+export interface LocateRequest {
+  steps: unknown[];
+  op: string;
+  args?: unknown;
+  many?: boolean;
+  first?: boolean;
+}
+
 /** waitForFunction's default polling interval, one animation frame. */
 const DEFAULT_POLL_MS = 16;
+/**
+ * The longest single vs_locate wait. Longer waits are made of several,
+ * so each request stays inside the wire client's request timeout.
+ */
+const LOCATE_CHUNK_MS = 30_000;
 
 /** What PageEngine needs from its page. */
 export interface EngineHost {
@@ -94,30 +124,73 @@ export class PageEngine {
 
   /**
    * Run `body` (an expression that may use the engine as `E`) in the
-   * page, or in the subframe with URL `frame`. Installs the engine on
-   * first use in each document, waits out promises, and turns page
-   * exceptions into thrown Errors.
+   * page, or in the subframe with URL `frame`. The daemon installs the
+   * engine and waits out promises; page exceptions become thrown Errors.
    */
   async engineCall(body: string, frame: string | null = null): Promise<unknown> {
-    const call = (install: boolean) =>
-      `(function(){var E=${install ? ENGINE_JS : 'window.__tse'};if(!E)return {noengine:1};return E.exec(function(){return ${body};});})()`;
-    let r = await this.rawEval<EngineReply | null>(call(false), frame);
-    if (r && r.noengine) r = await this.rawEval<EngineReply | null>(call(true), frame);
-    for (let i = 0; r && r.p !== undefined; i++) {
-      await sleep(takeDelay(i));
-      r = await this.rawEval<EngineReply | null>(`(function(){var E=window.__tse;return E?E.take(${r.p}):{gone:1};})()`, frame);
+    await this.host.ensureOpen();
+    const flags: Record<string, string | true> = { session: this.host.sessionId };
+    if (frame !== null) flags['frame'] = frame;
+    // The daemon waits out a promise the page has not settled (a fetch
+    // a route holds), so the call blocks its connection: take it off
+    // the shared one, as Playwright runs overlapping evaluates at once.
+    const resp = await this.host.client.callAside('vs_engine', [this.host.session.id, body], flags);
+    const r = this.replyOf<EngineReply>(resp.body, 'vs_engine');
+    await this.afterCall(r, frame === null, body !== FRAMES_CALL, !body.startsWith('E.doc'));
+    return deserializeValue(r.v);
+  }
+
+  /**
+   * One locator request (vs_locate). With `wait`, the daemon retries
+   * until the element is there and ready, more than one matches, a
+   * handler's locator shows up, or `timeout` runs out; 0 waits without
+   * limit. `fn` is a function source the op calls.
+   */
+  async locate(
+    req: LocateRequest,
+    opts: { fn?: string | undefined; wait?: boolean; timeout?: number; handlers?: unknown[][] } = {},
+  ): Promise<LocateReply> {
+    await this.host.ensureOpen();
+    const wait = opts.wait ?? false;
+    const budget = opts.timeout ?? 0;
+    const deadline = budget > 0 ? Date.now() + budget : Infinity;
+    for (;;) {
+      const chunk = Math.max(1, Math.min(LOCATE_CHUNK_MS, deadline - Date.now()));
+      const request = { ...req, wait, ...(opts.fn ? { fn: opts.fn } : {}), ...(opts.handlers?.length ? { handlers: opts.handlers } : {}) };
+      // A wait, or an op that awaits a promise, blocks its connection;
+      // take it off the shared one.
+      const resp = await this.host.client.callAside('vs_locate', [this.host.session.id, JSON.stringify(request)], {
+        session: this.host.sessionId,
+        timeout: String(wait ? chunk : 0),
+      });
+      const r = this.replyOf<LocateReply>(resp.body, 'vs_locate');
+      await this.afterCall(r, true, true, true);
+      r.v = deserializeValue(r.v);
+      // A chunk of a longer wait ran out: wait on.
+      if (r.timeout && Date.now() < deadline) continue;
+      return r;
     }
-    if (!r || r.gone || r.noengine) {
-      throw new Error('Execution context was destroyed, most likely because of a navigation');
-    }
-    if (frame === null) {
+  }
+
+  /** The `result=` reply of an engine primitive; a destroyed document throws. */
+  private replyOf<T extends PageState>(body: string[], primitive: string): T {
+    const line = body.find((l) => l.startsWith('result='));
+    if (line === undefined) throw new Error(`${primitive} failed: ${body.join(' ').slice(0, 300)}`);
+    const r = JSON.parse(line.slice('result='.length)) as T | null;
+    if (!r || r.gone) throw new Error('Execution context was destroyed, most likely because of a navigation');
+    return r;
+  }
+
+  /** What every engine reply updates, then its error, if it carries one. */
+  private async afterCall(r: PageState, mainFrame: boolean, countFrames: boolean, flushEvents: boolean): Promise<void> {
+    if (mainFrame) {
       this.host.noteLocation(typeof r.u === 'string' ? r.u : undefined, typeof r.sw === 'boolean' ? r.sw : undefined);
       // Keep frames() current: re-read the frame tree when the page's iframe count changed.
-      if (typeof r.fc === 'number' && body !== FRAMES_CALL) await this.host.noteFrameCount(r.fc);
+      if (typeof r.fc === 'number' && countFrames) await this.host.noteFrameCount(r.fc);
     }
     // Bindings, console messages and page errors a call caused are
     // delivered before it returns, as Playwright's protocol events are.
-    if ((this.host.events.hasBindings || this.host.events.hasListeners('console') || this.host.events.hasListeners('pageerror')) && !body.startsWith('E.doc')) {
+    if (flushEvents && (this.host.events.hasBindings || this.host.events.hasListeners('console') || this.host.events.hasListeners('pageerror'))) {
       await this.host.events.flush();
     }
     if (r.e) {
@@ -127,34 +200,25 @@ export class PageEngine {
       err.name = r.e.name ?? 'Error';
       throw err;
     }
-    return deserializeValue(r.v);
-  }
-
-  /** One locator-engine request (see src/injected/). `fn` is a function source passed alongside. */
-  async engineRun<T>(req: Record<string, unknown>, fn?: string): Promise<T> {
-    return (await this.engineRunIn(null, req, fn, 0, 0)) as T;
   }
 
   /**
-   * engineRun in `frame`. A chain that crosses into a cross-origin
-   * frame stops there (XOFrame); the rest runs inside that frame, and
-   * a point it returns moves by where the frame sits in the page.
+   * One locator request without waiting, in the shape locators read:
+   * { v, n, p } on a match, { none }, { strict, n }, or { v: { retry } }
+   * when the element is not ready.
    */
-  private async engineRunIn(frame: string | null, req: Record<string, unknown>, fn: string | undefined, dx: number, dy: number): Promise<unknown> {
-    let r: unknown;
-    try {
-      r = await this.engineCall(`E.run(${JSON.stringify(req)}${fn ? `,(${fn})` : ''})`, frame);
-    } catch (e) {
-      if ((e as Error).name !== 'XOFrame') throw e;
-      const xo = JSON.parse((e as Error).message.replace(/^XOFrame: /, '')) as { url: string; rest: number; x: number; y: number };
-      const steps = (req['steps'] as unknown[]).slice(xo.rest);
-      return this.engineRunIn(xo.url, { ...req, steps }, fn, dx + xo.x, dy + xo.y);
+  async engineRun<T>(req: LocateRequest, fn?: string): Promise<T> {
+    const r = await this.locate(req, { fn });
+    switch (r.k) {
+      case 'none':
+        return { none: true } as T;
+      case 'strict':
+        return { strict: r.strict, n: r.n } as T;
+      case 'retry':
+        return { v: { retry: r.why }, p: r.p } as T;
+      default:
+        return { v: r.v, n: r.n, p: r.p } as T;
     }
-    const v = (r as { v?: { x?: unknown; y?: unknown } } | null)?.v;
-    if (frame !== null && v && typeof v.x === 'number' && typeof v.y === 'number') {
-      (r as { v: { x: number; y: number } }).v = { ...v, x: v.x + dx, y: v.y + dy } as { x: number; y: number };
-    }
-    return r;
   }
 
   /** @internal page.evaluate() inside a cross-origin subframe, addressed by URL. */

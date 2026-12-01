@@ -6,7 +6,7 @@
 
 import type { Locator } from './locator.ts';
 
-interface Entry {
+export interface Entry {
   locator: Locator;
   handler: (l: Locator) => unknown;
   /** Runs left; null for unlimited. */
@@ -42,6 +42,26 @@ export class LocatorHandlers {
         if (!(await this.runOne(h, deadline))) return false;
       }
       return true;
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /**
+   * The handlers a wait should watch for: their locators go to the
+   * daemon with the wait (vs_locate), which stops when one is visible.
+   * None while a handler runs, so its own actions do not trigger handlers.
+   */
+  armed(): readonly Entry[] {
+    return this.running ? [] : [...this.entries];
+  }
+
+  /** Run `h`, which the daemon saw visible; false when it stayed visible past the deadline. */
+  async runArmed(h: Entry, deadline: number): Promise<boolean> {
+    if (this.running) return true;
+    this.running = true;
+    try {
+      return await this.runOne(h, deadline);
     } finally {
       this.running = false;
     }

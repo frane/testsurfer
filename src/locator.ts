@@ -2,12 +2,13 @@
  * Locators: lazy, re-resolving element queries.
  *
  * A locator stores a chain of queries, never an element. Every action
- * and read resolves the chain again, in the page, through the engine
- * in src/injected/, so locators survive re-renders and navigation.
+ * and read resolves the chain again, in the page, through vibesurfer's
+ * page engine, so locators survive re-renders and navigation.
  * Single-element operations are strict: more than one match is an
- * error unless first(), last() or nth() picks one. Actions wait until
- * the element is attached, visible, enabled and not covered, then
- * click with trusted native input at its center.
+ * error unless first(), last() or nth() picks one. Actions wait, in
+ * the daemon (vs_locate), until the element is attached, visible,
+ * enabled and not covered, then click with trusted native input at
+ * its center.
  */
 
 import { filesOnDisk, MIME, type DropFile } from './files.ts';
@@ -36,7 +37,7 @@ import { renderSnapshot } from './aria.ts';
 import { serializeValue } from './serialize.ts';
 import type { Snapshot } from './tree.ts';
 import type { Page } from './page.ts';
-import { backoff, sleep } from './retry.ts';
+import { sleep } from './retry.ts';
 
 interface RunResult<T> {
   v?: T;
@@ -282,24 +283,12 @@ export class Locator {
    */
   private async waitOne<T>(apiName: string, op: string, args: unknown, timeout?: number, fn?: string): Promise<T> {
     const budget = timeout ?? this.owner.timeouts.action;
-    const deadline = Date.now() + budget;
-    let why = '';
-    for (let i = 0; ; i++) {
-      await this.owner.runLocatorHandlers();
-      const r = await this.run<T>(op, args, {}, fn);
-      if (r.strict) throw this.strictError(apiName, r);
-      if (!r.none) {
-        if (!isRetry(r.v)) return r.v as T;
-        why = r.v.retry;
-      }
-      if (budget > 0 && Date.now() >= deadline) {
-        throw new TimeoutError(
-          `${apiName}: Timeout ${budget}ms exceeded.\nCall log:\n  - waiting for ${this.toString()}` +
-            (why ? `\n  - ${why}` : ''),
-        );
-      }
-      await backoff(i);
-    }
+    const r = await this.owner.locateWaiting({ steps: this.wire(), op, args }, budget, fn);
+    if (r.k === 'strict') throw this.strictError(apiName, r);
+    if (r.k === 'ok') return r.v as T;
+    throw new TimeoutError(
+      `${apiName}: Timeout ${budget}ms exceeded.\nCall log:\n  - waiting for ${this.toString()}` + (r.why ? `\n  - ${r.why}` : ''),
+    );
   }
 
   /** One-element op with no waiting: undefined when nothing matches. */
@@ -471,21 +460,9 @@ export class Locator {
   ): Promise<string[]> {
     const list = values === null ? [] : Array.isArray(values) ? values : [values];
     const wanted = list.map((v) => (typeof v === 'string' ? { valueOrLabel: v } : v));
-    const budget = options.timeout ?? this.owner.timeouts.action;
-    const deadline = Date.now() + budget;
-    for (let i = 0; ; i++) {
-      const r = await this.waitOne<{ values?: string[]; missing?: boolean }>(
-        'locator.selectOption',
-        'selectOption',
-        { values: wanted },
-        Math.max(1, deadline - Date.now()),
-      );
-      if (r.values) return r.values;
-      if (Date.now() >= deadline) {
-        throw new TimeoutError(`locator.selectOption: Timeout ${budget}ms exceeded.\n  - did not find some options`);
-      }
-      await backoff(i);
-    }
+    // The daemon waits for missing options as for the element itself.
+    const r = await this.waitOne<{ values: string[] }>('locator.selectOption', 'selectOption', { values: wanted }, options.timeout);
+    return r.values;
   }
 
   async selectText(options: ActionOptions = {}): Promise<void> {
@@ -623,25 +600,12 @@ export class Locator {
   async waitFor(options: { state?: 'attached' | 'detached' | 'visible' | 'hidden'; timeout?: number } = {}): Promise<void> {
     const state = options.state ?? 'visible';
     const budget = options.timeout ?? this.owner.timeouts.action;
-    const deadline = Date.now() + budget;
-    for (let i = 0; ; i++) {
-      let ok: boolean;
-      if (state === 'attached' || state === 'detached') {
-        const n = await this.count();
-        ok = state === 'attached' ? n > 0 : n === 0;
-      } else {
-        const r = await this.peek<boolean>('locator.waitFor', 'visible');
-        const visible = r.found && r.v === true;
-        ok = state === 'visible' ? visible : !visible;
-      }
-      if (ok) return;
-      if (Date.now() >= deadline) {
-        throw new TimeoutError(
-          `locator.waitFor: Timeout ${budget}ms exceeded.\nCall log:\n  - waiting for ${this.toString()} to be ${state}`,
-        );
-      }
-      await backoff(i);
-    }
+    const r = await this.owner.locateWaiting({ steps: this.wire(), op: 'waitState', args: { state }, many: true }, budget);
+    if (r.k === 'strict') throw this.strictError('locator.waitFor', r);
+    if (r.k === 'ok') return;
+    throw new TimeoutError(
+      `locator.waitFor: Timeout ${budget}ms exceeded.\nCall log:\n  - waiting for ${this.toString()} to be ${state}`,
+    );
   }
 
   // --- reading --------------------------------------------------------
