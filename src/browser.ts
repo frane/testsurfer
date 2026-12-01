@@ -5,7 +5,7 @@
 
 import { WireClient, type ClientOptions } from './client.ts';
 import { BrowserContext, type ContextOptions } from './context.ts';
-import { Page, EAGER_SHIM } from './page.ts';
+import { Page } from './page.ts';
 import { DEFAULT_TIMEOUTS, type ClickVia, type InputMode, type ProtocolOptions, type Timeouts } from './page-options.ts';
 
 /** Parse the vs_status daemon line into negotiated capabilities. */
@@ -102,7 +102,8 @@ export class Browser {
   static async launch(options: LaunchOptions = {}): Promise<Browser> {
     const client = await WireClient.connect(options);
     const caps = await negotiate(client);
-    const flags: Record<string, string> = {};
+    // Page events on the session's stream (src/events.ts).
+    const flags: Record<string, string | true> = { events: true };
     if (options.policy) flags['policy'] = options.policy;
     const resp = await client.call('vs_session_open', [], flags);
     const sessionId = resp.body[0];
@@ -208,7 +209,8 @@ export class Browser {
 
   private async openContext(opts: { isolated?: boolean; intercept?: boolean; ignoreHTTPSErrors?: boolean }): Promise<BrowserContext> {
     const options = { ...opts, intercept: opts.intercept ?? opts.isolated !== false };
-    const flags: Record<string, true> = options.isolated === false ? {} : { isolated: true };
+    // Page events on the session's stream (src/events.ts).
+    const flags: Record<string, true> = options.isolated === false ? { events: true } : { isolated: true, events: true };
     if (opts.ignoreHTTPSErrors && options.intercept) flags['ignore-https-errors'] = true;
     // Every http request goes through vibesurfer's proxy (0.2.16+); see
     // src/net.ts. Popups then open as their own pages, reported on the
@@ -266,7 +268,6 @@ export class Browser {
         await c.call('vs_session_close', [sessionId], {}).catch(() => {});
         return null;
       }
-      await c.call('vs_init_script', [pageId, EAGER_SHIM], { session: sessionId });
       let sized: Spare['sized'] = null;
       if (this.viewport) {
         const v = this.viewport;

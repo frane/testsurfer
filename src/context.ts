@@ -414,15 +414,19 @@ export class BrowserContext {
   private readonly listeners = new Map<string, Set<(arg: never) => void>>();
   private hub: NetHub | null = null;
 
-  /** Proxy mode: watch the session's event stream for popups and context-level events. */
+  /** Watch the session's event stream for popups, dialogs and context-level events. */
   private listen(): void {
-    if (!this.intercept || this.hub) return;
-    this.hub = NetHub.for(this.sessionId, () => this.owner.openPoller());
-    this.hub.attachContext(this.netContext());
+    if (this.hub) return;
+    this.hub = NetHub.for(this.sessionId, () => this.owner.openPoller(), this.intercept);
+    this.netCtx = this.netContext();
+    this.hub.attachContext(this.netCtx);
   }
+
+  private netCtx: NetContext | null = null;
 
   private netContext(): NetContext {
     return {
+      netOwns: (pageId) => this.open.some((p) => p.wireId() === pageId),
       netEmit: (name, arg) => this.emit(name, arg),
       netPopup: (openerId, pageId, url) => this.popupOpened(openerId, pageId, url),
       netPageClosed: (pageId) => {
@@ -570,10 +574,7 @@ export class BrowserContext {
     const page = this.owner.makePage(this.sessionId);
     const warm = this.warmPage;
     this.warmPage = null;
-    if (warm) {
-      await page.adoptBlank(warm.pageId, warm.token, warm.sized);
-      page.markShimmed();
-    }
+    if (warm) await page.adoptBlank(warm.pageId, warm.token, warm.sized);
     this.adopt(page);
     for (const name of this.pendingCookies.splice(0)) await page.loadCookieBlob(name);
     for (const s of this.scripts) await page.addInitScript(s.script, s.arg);
@@ -648,7 +649,7 @@ export class BrowserContext {
       await this.owner.rawCall('vs_close', [this.blankJarPage], { session: this.sessionId }).catch(() => {});
     }
     this.blankJarPage = null;
-    this.hub?.detachContext();
+    if (this.netCtx) this.hub?.detachContext(this.netCtx);
     this.hub = null;
     this.emit('close', this);
     if (this.ownsSession) {

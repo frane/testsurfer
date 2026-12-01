@@ -19,7 +19,6 @@ export interface HooksHost {
   baseURL(): string | undefined;
   /** The page has a document (a web view) to run scripts in. */
   hasDocument(): boolean;
-  ensureShim(): Promise<void>;
   /** Add a document-start script for later documents. */
   addInitSource(source: string): Promise<void>;
   evaluate(fn: string, arg?: unknown): Promise<unknown>;
@@ -31,7 +30,7 @@ type HookEvent = Record<string, unknown>;
 
 export class PageHooks {
   private readonly host: HooksHost;
-  private shimPolled = false;
+  private joined = false;
   private fileChooserOn = false;
   private readonly wsRoutes: { url: UrlMatcher; handler: (ws: WebSocketRoute) => unknown }[] = [];
   private readonly sockets = new Map<number, WebSocket>();
@@ -43,15 +42,13 @@ export class PageHooks {
   }
 
   /**
-   * Watch or route WebSockets. The hook itself is in every page from
-   * its first document (EAGER_SHIM), so a socket opened before anyone
-   * listened is still reported; this keeps the shim queue polled.
+   * Watch or route WebSockets. The hook is in every page from its first
+   * document (vibesurfer's page shims), so a socket opened before anyone
+   * listened is still reported; this joins the session's event stream.
    */
   async ensureWsShim(): Promise<void> {
-    if (this.shimPolled) return;
-    this.shimPolled = true;
-    this.host.events.on('__ws', () => {});
-    await this.host.ensureShim();
+    if (this.joined) return;
+    this.joined = true;
     await this.host.events.sync();
   }
 

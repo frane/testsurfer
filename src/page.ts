@@ -20,11 +20,10 @@ import type { Download } from './download.ts';
 import { DownloadWatcher } from './page-downloads.ts';
 import { MobileZoom } from './page-zoom.ts';
 import { Clock } from './clock.ts';
-import { WS_SHIM, type WebSocketRoute } from './websocket.ts';
-import { WORKER_SHIM, type Worker } from './worker.ts';
+import type { WebSocketRoute } from './websocket.ts';
+import type { Worker } from './worker.ts';
 import { harRoute, HarRecorder, type RouteFromHarOptions } from './har.ts';
 import type { Video } from './video.ts';
-import { FILECHOOSER_SHIM } from './filechooser.ts';
 import { Screencast } from './screencast.ts';
 import { selectorSettings } from './selectors.ts';
 import { Frame } from './frame.ts';
@@ -34,7 +33,6 @@ import { serializeValue } from './serialize.ts';
 import { atDeviceScale, cropToBox, writeOut } from './page-capture.ts';
 import { readFile } from 'node:fs/promises';
 import { renderSnapshot } from './aria.ts';
-import { PAGE_SHIM } from './shim.ts';
 import { ConsoleMessage } from './console.ts';
 import type { Dialog } from './dialog.ts';
 import { PageEvents, type EventsHost } from './events.ts';
@@ -59,9 +57,6 @@ import { sleep } from './retry.ts';
 const SELF_CLOSE_POLL_MS = 20;
 /** How long a failed call waits for a popup's own window.close() to land. */
 const SELF_CLOSE_GRACE_MS = 1_000;
-
-/** What every page gets at document start: the event shim and the WebSocket hook. */
-export const EAGER_SHIM = `${PAGE_SHIM}\n${WS_SHIM}\n${WORKER_SHIM}\n${FILECHOOSER_SHIM}`;
 
 // The selector shorthands (page.click(selector) and friends) live in
 // src/page-selectors.ts and are mixed in at the end of this file.
@@ -152,10 +147,8 @@ export class Page {
   set testIdAttribute(name: string) {
     this.testIdOption = name;
   }
-  /** Document-start scripts, replayed into the web view when it is created, in order; the event shim and the WebSocket hook are always the first. */
-  private initScripts: string[] = [EAGER_SHIM];
-  /** PAGE_SHIM is in initScripts from the start (EAGER_SHIM). */
-  private shimInstalled = true;
+  /** Document-start scripts, replayed into the web view when it is created, in order. vibesurfer adds its page shims itself (`vs_events`). */
+  private initScripts: string[] = [];
   private readonly events: PageEvents;
   /** WebSockets, workers and file choosers the shim reports. */
   private readonly hooks: PageHooks;
@@ -211,7 +204,7 @@ export class Page {
       openPoller: () => this.client.sibling(),
       target: () => ({ pageId: this.session.pageId, sessionId: this.sessionId }),
       baseURL: this.baseURL,
-      ensureShim: () => this.ensureShim(),
+      download: (entry) => this.downloads.add(entry),
       addInitScript: (src) => this.addInitSource(src),
       proxied: () => this.ctx?.intercept ?? false,
       mainFrame: () => this.mainFrame(),
@@ -239,7 +232,6 @@ export class Page {
       events: this.events,
       baseURL: () => this.baseURL,
       hasDocument: () => this.session.pageId !== null,
-      ensureShim: () => this.ensureShim(),
       addInitSource: (src) => this.addInitSource(src),
       evaluate: (fn, arg) => this.evaluate(fn, arg),
       evaluateHandle: (fn) => this.evaluateHandle(fn),
@@ -443,13 +435,6 @@ export class Page {
   private async addInitSource(source: string): Promise<void> {
     this.initScripts.push(source);
     if (this.session.pageId) await this.client.call('vs_init_script', [this.session.pageId, source], { session: this.sessionId });
-  }
-
-  private async ensureShim(): Promise<void> {
-    if (this.shimInstalled) return;
-    this.shimInstalled = true;
-    await this.addInitSource(PAGE_SHIM);
-    if (this.session.pageId) await this.evaluate(PAGE_SHIM.replace(/;\s*$/, ''));
   }
 
   /**
@@ -660,11 +645,6 @@ export class Page {
   /** setDefaultNavigationTimeout() was called, so setDefaultTimeout() leaves navigations alone. */
   private navTimeoutSet = false;
 
-  /** @internal The shim and the WebSocket hook are in this page's documents already (a spare opened with them). */
-  markShimmed(): void {
-    this.shimInstalled = true;
-  }
-
   /** Answer the page's WebSockets matching `url` with `handler` instead of the server (see WebSocketRoute). */
   async routeWebSocket(url: UrlMatcher, handler: (ws: WebSocketRoute) => unknown): Promise<void> {
     await this.hooks.routeWebSocket(url, handler);
@@ -787,11 +767,6 @@ export class Page {
   /** Reports each file the page saves as a `download` event. */
   private readonly downloads = new DownloadWatcher({
     page: this,
-    list: async () => {
-      if (!this.session.pageId) return null;
-      const r = await this.client.call('vs_download', [this.session.pageId], { session: this.sessionId, list: true });
-      return r.body;
-    },
     save: async (id, dest) => {
       const got = await this.client.call('vs_download', [this.session.id], { session: this.sessionId, id: String(id), dest });
       const line = got.body.find((l) => l.startsWith('path\t'));
@@ -819,7 +794,6 @@ export class Page {
     this.session.pageId = id;
     await this.applyViewport();
     this.session.token = resp.token;
-    this.shimInstalled = true;
     for (const src of this.initScripts) {
       await this.client.call('vs_init_script', [id, src], { session: this.sessionId });
     }
@@ -1041,7 +1015,6 @@ export class Page {
     const script = this.events.addBinding(name, (...args: unknown[]) =>
       fn({ page: this, context: this.ctx, frame: this.mainFrame() }, ...args),
     );
-    await this.ensureShim();
     await this.addInitSource(script);
     await this.events.sync();
     if (this.session.pageId) await this.rawEval(`(${script.replace(/;\s*$/, '')}, 0)`).catch(() => {});

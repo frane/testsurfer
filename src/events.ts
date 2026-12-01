@@ -1,11 +1,13 @@
 /**
- * page.route() and page.on(), driven by the page shim (src/shim.ts).
+ * page.route() and page.on(), driven by vibesurfer's page events.
  *
- * A poller on its own daemon connection takes the shim's queue every
- * few milliseconds while the page has routes or listeners. It emits
- * events and runs route handlers, then settles each held request in
- * the page. Its own connection means a long call on the test's
- * connection (a wait) cannot stall a request the page is waiting on.
+ * Every session runs with `vs_events on`: the daemon's page shims queue
+ * console messages, errors, the document lifecycle, binding calls and
+ * (without the proxy) fetch/XHR, and the daemon puts them on the
+ * session's stream, which the session's NetHub (src/net.ts) reads and
+ * hands to each page here. Answers (a binding's result, a held
+ * request's decision) go back on a connection of the page's own, so a
+ * long call on the test's connection (a wait) cannot stall them.
  */
 
 import type { WireClient } from './client.ts';
@@ -14,6 +16,7 @@ import { ConsoleMessage } from './console.ts';
 import { APIResponse, Request, Response } from './http.ts';
 import { overrides, Route, type ContinueOptions, type Decision, type RouteHandler } from './route.ts';
 import { urlMatches, type UrlMatcher } from './url.ts';
+import type { DownloadEntry } from './download.ts';
 
 interface RouteEntry {
   matcher: UrlMatcher;
@@ -52,16 +55,14 @@ interface ShimEvent {
   failure?: string;
 }
 
-const POLL_MS = 15;
-
 /** What PageEvents needs from its page. */
 export interface EventsHost {
-  /** A second daemon connection for the poller. */
+  /** A second daemon connection, for answers and the stream. */
   openPoller: () => Promise<WireClient>;
   target: () => { pageId: string | null; sessionId: string };
   baseURL: string | undefined;
-  /** Make sure the shim is installed for this and later documents. */
-  ensureShim: () => Promise<void>;
+  /** A file the page saved. */
+  download?: (entry: DownloadEntry) => void;
   /** Add a document-start script for later documents. */
   addInitScript: (source: string) => Promise<void>;
   /** The session routes through vibesurfer's proxy (`--intercept`); see src/net.ts. */
@@ -94,7 +95,6 @@ export class PageEvents {
   private listeners = new Map<string, Set<Listener>>();
   private requests = new Map<number, Request>();
   private pendingFetch = new Map<number, (row: ShimRow) => void>();
-  private timer: NodeJS.Timeout | null = null;
   private poller: WireClient | null = null;
   private pollerP: Promise<WireClient> | null = null;
   private routingOn = false;
@@ -196,6 +196,19 @@ export class PageEvents {
 
   // --- NetPage, for the hub -------------------------------------------
 
+  netPageId(): string | null {
+    return this.host.target().pageId;
+  }
+
+  netPageRows(kind: 'ev' | 'rq', rows: unknown[]): void {
+    if (kind === 'ev') for (const e of rows as ShimEvent[]) this.onEvent(e);
+    else for (const row of rows as ShimRow[]) void this.onHeld(row);
+  }
+
+  netDownload(entry: Omit<DownloadEntry, 'ready'>): void {
+    this.host.download?.({ ...entry, ready: true });
+  }
+
   netEmit(name: string, arg: unknown): void {
     this.emit(name, arg);
   }
@@ -242,7 +255,7 @@ export class PageEvents {
 
   /** Proxy mode: the main document's response from the hub, redirect chain and all. */
   async proxiedNavResponse(): Promise<Response | null> {
-    if (!this.hub) return null;
+    if (!this.hub || !this.proxied) return null;
     // Reset in beforeNavigation(); the poll loop may already have seen it.
     await this.hub.drainNow();
     return this.hub.lastNav;
@@ -257,11 +270,11 @@ export class PageEvents {
     await this.hub!.sync();
   }
 
-  /** Proxy mode: join the session's hub now (a popup, before its first request). */
+  /** Join the session's hub now (a new page, or a popup before its first request). */
   attachHub(): void {
-    if (this.hub) return;
+    if (this.hub || this.closedEvents) return;
     const { sessionId } = this.host.target();
-    this.hub = NetHub.for(sessionId, () => this.host.openPoller());
+    this.hub = NetHub.for(sessionId, () => this.host.openPoller(), this.proxied);
     this.hub.attach(this);
   }
 
@@ -390,31 +403,16 @@ export class PageEvents {
   }
 
   async sync(): Promise<void> {
-    if (this.proxied) {
-      const { sessionId } = this.host.target();
-      // Always attached when proxied: page.requests() reports the
-      // page's requests whether or not anyone listened for them.
-      if (!this.hub) {
-        this.hub = NetHub.for(sessionId, () => this.host.openPoller());
-        this.hub.attach(this);
-      }
-      await this.hub?.sync();
-    }
-    if (this.active) await this.host.ensureShim();
+    // Always attached: page.requests() and the console log report the
+    // page's traffic and messages whether or not anyone listened.
+    this.attachHub();
+    if (this.proxied) await this.hub?.sync();
     if (this.routing !== this.routingDefault) {
       // New documents read this before Node has seen them.
       this.routingDefault = this.routing;
       await this.host.addInitScript(`window.__tsRoutingDefault = ${this.routing};`);
     }
     const { pageId, sessionId } = this.host.target();
-    if (this.active && !this.timer) {
-      this.timer = setInterval(() => void this.tick(), POLL_MS);
-      this.timer.unref();
-    }
-    if (!this.active && this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
     if (pageId && this.routingOn !== this.routing) {
       const client = await this.client();
       await client.call('vs_inspect', ['eval', pageId, `window.__ts ? window.__ts.setRouting(${this.routing}) : 'none'`], {
@@ -427,6 +425,7 @@ export class PageEvents {
   /** A new document starts with routing off; the next sync turns it on again. */
   documentChanged(): void {
     this.routingOn = false;
+    this.attachHub();
   }
 
   private closedEvents = false;
@@ -456,40 +455,20 @@ export class PageEvents {
     return line === undefined ? null : (JSON.parse(line.slice('result='.length)) as T);
   }
 
-  private tickP: Promise<void> | null = null;
   private pendingBindings: Promise<void>[] = [];
-
-  private tick(): Promise<void> {
-    this.tickP ??= this.drain().finally(() => {
-      this.tickP = null;
-    });
-    return this.tickP;
-  }
-
-  private async drain(): Promise<void> {
-    try {
-      const got = await this.evalPage<{ q: ShimRow[]; ev: ShimEvent[] } | null>(
-        `window.__ts ? window.__ts.take() : null`,
-      );
-      if (!got) return;
-      for (const e of got.ev) this.onEvent(e);
-      for (const row of got.q) void this.onHeld(row);
-    } catch {
-      /* page closing or navigating; try again next tick */
-    }
-  }
 
   get hasBindings(): boolean {
     return this.bindings.size > 0;
   }
 
   /**
-   * Take the page's queue now and wait for the exposed functions it
-   * called, so a binding fired by an action has run when the action
-   * returns, as in Playwright.
+   * Handle every event the page raised so far and wait for the exposed
+   * functions it called, so a binding fired by an action has run when
+   * the action returns, as in Playwright.
    */
   async flush(): Promise<void> {
-    await this.tick();
+    this.attachHub();
+    if (this.host.target().pageId) await this.hub?.syncEvents();
     // A binding that itself calls into the page must not wait for itself.
     if (this.bindingDepth > 0) return;
     const running = this.pendingBindings.splice(0);
@@ -662,8 +641,6 @@ export class PageEvents {
     void this.pollerP?.then((c) => c.close(), () => {});
     this.hub?.detach(this);
     this.hub = null;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
     this.routes = [];
     this.listeners.clear();
     this.poller?.close();

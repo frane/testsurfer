@@ -19,6 +19,12 @@ import type { ContinueOptions } from './route.ts';
 
 /** What a page's event state offers the hub. */
 export interface NetPage {
+  /** The page's wire id; null before it has a web view. */
+  netPageId(): string | null;
+  /** `ev` (page events) or `rq` (fetch/XHR held in the page) rows for this page. */
+  netPageRows(kind: 'ev' | 'rq', rows: unknown[]): void;
+  /** A file the page saved (`download` line). */
+  netDownload?(entry: { id: number; size: number; mime: string; filename: string; url: string; error: string | null }): void;
   /** Report an event to this page's listeners. */
   netEmit(name: string, arg: unknown): void;
   /** True when the page needs requests held: routes, or extra headers to add. */
@@ -43,6 +49,8 @@ export interface NetPage {
 
 /** The context side of a session's hub: popups, closes, context-level events. */
 export interface NetContext {
+  /** Page `pageId` is one of this context's. */
+  netOwns(pageId: string): boolean;
   netEmit(name: string, arg: unknown): void;
   /** A page opened a popup (vibesurfer `--popups`); returns the popup's events, attached. */
   netPopup(openerId: string, pageId: string, url: string): NetPage | null;
@@ -168,6 +176,8 @@ function addHeaderLine(cur: Pending, line: string): void {
 export class NetHub {
   private readonly sessionId: string;
   private readonly open: () => Promise<WireClient>;
+  /** The session runs through the proxy; otherwise the stream carries page events only. */
+  private proxied: boolean;
   private client: WireClient | null = null;
   private readonly pages = new Set<NetPage>();
   private running = false;
@@ -193,18 +203,51 @@ export class NetHub {
   /** Redirect targets seen in 3xx responses, to link the next hop to its origin request. */
   private readonly redirects = new Map<string, Request>();
 
-  private constructor(sessionId: string, open: () => Promise<WireClient>) {
+  private constructor(sessionId: string, open: () => Promise<WireClient>, proxied: boolean) {
     this.sessionId = sessionId;
     this.open = open;
+    this.proxied = proxied;
   }
 
-  static for(sessionId: string, open: () => Promise<WireClient>): NetHub {
+  static for(sessionId: string, open: () => Promise<WireClient>, proxied: boolean): NetHub {
     let h = hubs.get(sessionId);
     if (!h) {
-      h = new NetHub(sessionId, open);
+      h = new NetHub(sessionId, open, proxied);
       hubs.set(sessionId, h);
     }
+    // A page not yet bound to its context does not know; its context does.
+    if (proxied) h.proxied = true;
     return h;
+  }
+
+  private syncSeq = 0;
+  private readonly syncWaits = new Map<string, () => void>();
+
+  /**
+   * Resolve once every event the session's pages raised before this
+   * call has been handled: the daemon takes their queues and queues a
+   * marker (`vs_events sync`), and the stream reaches it.
+   */
+  async syncEvents(timeout = 5000): Promise<void> {
+    const token = `s${++this.syncSeq}`;
+    const seen = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        this.syncWaits.delete(token);
+        resolve();
+      }, timeout);
+      timer.unref();
+      this.syncWaits.set(token, () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    this.loop();
+    try {
+      await this.call('vs_events', ['sync', token]);
+    } catch {
+      this.syncWaits.get(token)?.();
+    }
+    await seen;
   }
 
   private closed = false;
@@ -252,20 +295,27 @@ export class NetHub {
 
   detach(page: NetPage): void {
     this.pages.delete(page);
-    if (this.pages.size === 0 && !this.ctx) this.close();
+    if (this.pages.size === 0 && this.ctxs.size === 0) this.close();
   }
 
-  private ctx: NetContext | null = null;
+  /** The contexts over this session: one, or several over a browser's own session. */
+  private readonly ctxs = new Set<NetContext>();
 
-  /** The context listens for popups and context-level events. */
+  /** A context listens for popups and context-level events. */
   attachContext(ctx: NetContext): void {
-    this.ctx = ctx;
+    this.ctxs.add(ctx);
     this.loop();
   }
 
-  detachContext(): void {
-    this.ctx = null;
-    if (this.pages.size === 0) this.close();
+  detachContext(ctx: NetContext): void {
+    this.ctxs.delete(ctx);
+    if (this.pages.size === 0 && this.ctxs.size === 0) this.close();
+  }
+
+  /** The context holding page `pageId`; the first one when none does. */
+  private ctxFor(pageId: string): NetContext | undefined {
+    const all = [...this.ctxs];
+    return all.find((c) => c.netOwns(pageId)) ?? all[0];
   }
 
   /** Popups whose first navigation has not arrived yet, by URL. */
@@ -278,6 +328,7 @@ export class NetHub {
 
   /** Hold requests while any page has a route; let them run otherwise. */
   async sync(): Promise<void> {
+    if (!this.proxied) return;
     const want = [...this.pages].some((p) => p.netRoutes());
     if (want === this.routing) return;
     this.routing = want;
@@ -300,7 +351,7 @@ export class NetHub {
     if (this.running) return;
     this.running = true;
     void (async () => {
-      while (this.running && (this.pages.size > 0 || this.ctx)) {
+      while (this.running && (this.pages.size > 0 || this.ctxs.size > 0)) {
         try {
           const c = await this.pollConn();
           const resp = await c.call('vs_net_poll', [], { session: this.sessionId, 'wait-ms': '250' });
@@ -321,7 +372,7 @@ export class NetHub {
   private emit(name: string, arg: unknown, owner?: NetPage | null): void {
     if (owner) owner.netEmit(name, arg);
     else if (owner === undefined) for (const p of this.pages) if (!p.netIsPopup?.()) p.netEmit(name, arg);
-    this.ctx?.netEmit(name, arg);
+    for (const c of this.ctxs) c.netEmit(name, arg);
   }
 
   /** Parse one poll body: `req`/`res` lines with their `h`/`body` lines, then one-line events. */
@@ -358,15 +409,15 @@ export class NetHub {
       case 'page': {
         // page <opener> <page> <url>: the popup exists before its first request.
         const url = parts.slice(3).join(' ');
-        const popup = this.ctx?.netPopup(parts[1] ?? '', parts[2] ?? '', url) ?? null;
+        const popup = this.ctxFor(parts[1] ?? '')?.netPopup(parts[1] ?? '', parts[2] ?? '', url) ?? null;
         if (popup && url && url !== 'about:blank') this.popupNav.set(url, popup);
         break;
       }
       case 'close':
-        this.ctx?.netPageClosed(parts[1] ?? '');
+        this.ctxFor(parts[1] ?? '')?.netPageClosed(parts[1] ?? '');
         break;
       case 'crash':
-        this.ctx?.netPageCrashed?.(parts[1] ?? '');
+        this.ctxFor(parts[1] ?? '')?.netPageCrashed?.(parts[1] ?? '');
         break;
       case 'sw':
         this.serviceWorkerResponse(parts[1] ?? '');
@@ -374,7 +425,49 @@ export class NetHub {
       case 'dialog':
         this.dialog(parts);
         break;
+      case 'ev':
+      case 'rq':
+        this.pageRows(parts[0], parts[1] ?? '', parts[2] ?? '');
+        break;
+      case 'download':
+        this.download(parts);
+        break;
+      case 'sync': {
+        const done = this.syncWaits.get(parts[1] ?? '');
+        this.syncWaits.delete(parts[1] ?? '');
+        done?.();
+        break;
+      }
     }
+  }
+
+  private pageFor(pageId: string): NetPage | undefined {
+    return [...this.pages].find((p) => p.netPageId() === pageId);
+  }
+
+  /** `ev|rq <page> <base64 JSON array>`: the page's events, or fetch/XHR it holds. */
+  private pageRows(kind: 'ev' | 'rq', pageId: string, b64: string): void {
+    let rows: unknown[];
+    try {
+      rows = JSON.parse(Buffer.from(b64, 'base64').toString('utf8')) as unknown[];
+    } catch {
+      return;
+    }
+    this.pageFor(pageId)?.netPageRows(kind, rows);
+  }
+
+  /** `download <page> <id> <name> <size> <mime> <url> [err=<why>]`, text fields base64. */
+  private download(parts: string[]): void {
+    const dec = (s: string | undefined) => Buffer.from(s ?? '', 'base64').toString('utf8');
+    const err = parts.find((p, i) => i > 6 && p.startsWith('err='));
+    this.pageFor(parts[1] ?? '')?.netDownload?.({
+      id: Number(parts[2]),
+      filename: dec(parts[3]),
+      size: Number(parts[4]),
+      mime: dec(parts[5]),
+      url: dec(parts[6]),
+      error: err ? dec(err.slice(4)) : null,
+    });
   }
 
   /** Request `id` is over: finished (`failure` null) or failed. */
@@ -398,7 +491,8 @@ export class NetHub {
       const flags: Record<string, string> = text === undefined ? {} : { text };
       await this.call('vs_net_dialog', [did, accept ? 'accept' : 'dismiss'], flags);
     };
-    if (this.ctx) this.ctx.netDialog(parts[1] ?? '', parts[3] ?? 'alert', dec(parts[4]), dec(parts[5]), answer);
+    const ctx = this.ctxFor(parts[1] ?? '');
+    if (ctx) ctx.netDialog(parts[1] ?? '', parts[3] ?? 'alert', dec(parts[4]), dec(parts[5]), answer);
     else void answer(false).catch(() => {});
   }
 
