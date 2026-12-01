@@ -562,6 +562,7 @@ impl Page {
             .arg(id)
             .arg(fmt_coord(x))
             .arg(fmt_coord(y))
+            .flag("css")
             .flag_value("session", self.inner.session_id.clone())
             .flag_value("mode", self.inner.input_mode.as_str());
         self.inner.wire.call(&req).await.map(|_| ())
@@ -577,6 +578,7 @@ impl Page {
             .arg(fmt_coord(from.1))
             .arg(fmt_coord(to.0))
             .arg(fmt_coord(to.1))
+            .flag("css")
             .flag_value("session", self.inner.session_id.clone())
             .flag_value("token", if token.is_empty() { "0".into() } else { token })
             .flag_value("mode", self.inner.input_mode.as_str());

@@ -129,6 +129,7 @@ impl Mouse {
             .arg(y.to_string())
             .arg(dx.to_string())
             .arg(dy.to_string())
+            .flag("css")
             .flag_value("session", self.page.inner.session_id.clone())
             .flag_value("mode", self.page.inner.input_mode.as_str());
         self.page.inner.wire.call(&req).await?;
@@ -164,6 +165,7 @@ impl Page {
             .arg(id)
             .arg(format!("{}", (x * 100.0).round() / 100.0))
             .arg(format!("{}", (y * 100.0).round() / 100.0))
+            .flag("css")
             .flag_value("session", self.inner.session_id.clone())
             .flag_value("token", if token.is_empty() { "0".into() } else { token })
             .flag_value("mode", self.inner.input_mode.as_str());
