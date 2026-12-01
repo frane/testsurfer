@@ -33,9 +33,7 @@ import {
   type Step,
 } from './query.ts';
 import { StrictModeError, TimeoutError } from './errors.ts';
-import { renderSnapshot } from './aria.ts';
 import { serializeValue } from './serialize.ts';
-import type { Snapshot } from './tree.ts';
 import type { Page } from './page.ts';
 import type { LocateReply } from './page-engine.ts';
 import { sleep } from './retry.ts';
@@ -693,15 +691,19 @@ export class Locator {
 
   /** The matched element's accessibility subtree as template text (see toMatchAriaSnapshot). */
   async ariaSnapshot(options: { timeout?: number } = {}): Promise<string> {
-    const { snap, refs } = await this.resolveScope(options.timeout);
-    return renderSnapshot(snap, refs);
+    let got = await this.aria();
+    if (!got.found) {
+      // Wait for the element as other locator calls do (their errors
+      // too: timeout, strict mode), then read it again.
+      await this.waitOne<number[]>('locator.ariaSnapshot', 'refs', {}, options.timeout);
+      got = await this.aria();
+    }
+    return got.text;
   }
 
-  /** Tree refs of the strict-mode match, for scoping a snapshot match. */
-  async resolveScope(timeout?: number): Promise<{ snap: Snapshot; refs: number[] }> {
-    const refs = await this.waitOne<number[]>('locator.ariaSnapshot', 'refs', {}, timeout);
-    const snap = await this.owner.view();
-    return { snap, refs };
+  /** @internal The element's subtree as template text and, with `template`, whether it matches (`vs_aria`). */
+  aria(template?: string): Promise<{ found: boolean; matched: boolean | null; text: string }> {
+    return this.owner.aria({ steps: this.wire(), op: 'refs', args: {} }, template);
   }
 }
 

@@ -18,7 +18,7 @@ import { byAttr, selectorSteps, type ByRoleOptions, type ByTextOptions, type Loc
 import { APIRequestContext } from './request.ts';
 import type { Download } from './download.ts';
 import { DownloadWatcher } from './page-downloads.ts';
-import { Clock } from './clock.ts';
+import { Clock, clockArg } from './clock.ts';
 import type { WebSocketRoute } from './websocket.ts';
 import type { Worker } from './worker.ts';
 import { harRoute, HarRecorder, type RouteFromHarOptions } from './har.ts';
@@ -30,7 +30,6 @@ import type { MediaOptions } from './media.ts';
 import { serializeValue } from './serialize.ts';
 import { atDeviceScale, cropToBox, writeOut } from './page-capture.ts';
 import { readFile } from 'node:fs/promises';
-import { renderSnapshot } from './aria.ts';
 import { ConsoleMessage } from './console.ts';
 import type { Dialog } from './dialog.ts';
 import { PageEvents, type EventsHost } from './events.ts';
@@ -718,8 +717,10 @@ export class Page {
 
   /** Fake time for this page (Playwright's page.clock). */
   readonly clock = new Clock({
-    evaluate: (script) => this.evaluate(`() => { ${script} }`),
-    addInitScript: (script) => this.addInitScript(script),
+    clock: async (op) => {
+      await this.ensureOpen();
+      await this.client.call('vs_clock', [clockArg(op)], { session: this.sessionId, page: this.session.id });
+    },
   });
 
   /** Timeout for actions and, unless setDefaultNavigationTimeout() set one, navigations. */
@@ -1149,8 +1150,27 @@ export class Page {
 
   /** The whole page as template text (see toMatchAriaSnapshot). */
   async ariaSnapshot(): Promise<string> {
-    const snap = await this.view();
-    return renderSnapshot(snap, snap.roots);
+    return (await this.aria(null)).text;
+  }
+
+  /**
+   * @internal One `vs_aria` call: the page's (or the element `locate`
+   * finds) accessibility subtree as template text, rendered by the
+   * daemon; with `template`, whether it matches.
+   */
+  async aria(locate: LocateRequest | null, template?: string): Promise<{ found: boolean; matched: boolean | null; text: string }> {
+    await this.ensureOpen();
+    const flags: Record<string, string> = { session: this.sessionId, timeout: '0' };
+    if (locate) flags['locate'] = JSON.stringify(locate);
+    if (template !== undefined) flags['expect'] = Buffer.from(template).toString('base64');
+    const r = await this.client.call('vs_aria', [this.session.id], flags);
+    const field = (k: string) => r.body.find((l) => l.startsWith(`${k} `))?.slice(k.length + 1);
+    const m = field('match');
+    return {
+      found: field('found') === '1',
+      matched: m === undefined ? null : m === '1',
+      text: Buffer.from(field('text') ?? '', 'base64').toString('utf8'),
+    };
   }
 
   /** The document title. */

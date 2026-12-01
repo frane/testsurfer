@@ -4,7 +4,7 @@
  */
 
 import type { Browser, Spare } from './browser.ts';
-import { Clock } from './clock.ts';
+import { Clock, clockArg } from './clock.ts';
 import { fromWire, matches, toWire, type Cookie, type CookieInput, type StorageState, type WireCookie } from './cookies.ts';
 import { Dialog } from './dialog.ts';
 import type { Geolocation } from './emulation.ts';
@@ -98,10 +98,9 @@ export class BrowserContext {
 
   /** Fake time for every page of the context (Playwright's context.clock). */
   readonly clock = new Clock({
-    evaluate: async (script) => {
-      for (const p of this.open) await p.evaluate(`() => { ${script} }`).catch(() => {});
+    clock: async (op) => {
+      await this.owner.rawCall('vs_clock', [clockArg(op)], { session: this.sessionId });
     },
-    addInitScript: (script) => this.addInitScript(script),
   });
 
   private granted = new Set<string>();

@@ -5,7 +5,6 @@
  */
 
 import { diffValues, isStructured } from './diff.ts';
-import { matchesTemplate, parseTemplate, renderSnapshot } from './aria.ts';
 import { StrictModeError } from './errors.ts';
 import { APIResponse } from './http.ts';
 import { Locator } from './locator.ts';
@@ -651,16 +650,16 @@ export class LocatorAssertions {
   }
 
   /**
-   * The element's accessibility subtree matches a template. See
-   * src/aria.ts for the format; `locator.ariaSnapshot()` prints the
-   * current tree in it, ready to paste and trim.
+   * The element's accessibility subtree matches a template (one
+   * `- role "name"` line per node, children indented under a colon;
+   * vibesurfer renders and matches it). `locator.ariaSnapshot()` prints
+   * the current tree in it, ready to paste and trim.
    */
   async toMatchAriaSnapshot(template: string, options: ExpectOptions = {}): Promise<void> {
-    const parsed = parseTemplate(template);
     await this.run({ name: 'toMatchAriaSnapshot', arg: 'expected', expected: `\n${template.trim()}\n` }, options, async () => {
-      const { snap, refs } = await this.locator.resolveScope(1_000);
-      if (refs.length === 0) return { pass: false, found: false };
-      return { pass: matchesTemplate(snap, refs, parsed), found: true, received: `\n${renderSnapshot(snap, refs)}` };
+      const got = await this.locator.aria(template);
+      if (!got.found) return { pass: false, found: false };
+      return { pass: got.matched === true, found: true, received: `\n${got.text}` };
     });
   }
 
@@ -753,10 +752,9 @@ export class PageAssertions {
 
   /** The whole page's accessibility tree matches a template (see LocatorAssertions.toMatchAriaSnapshot). */
   async toMatchAriaSnapshot(template: string, options: ExpectOptions = {}): Promise<void> {
-    const parsed = parseTemplate(template);
     await this.run({ name: 'toMatchAriaSnapshot', arg: 'expected', expected: `\n${template.trim()}\n` }, options, async () => {
-      const snap = await this.page.view();
-      return { pass: matchesTemplate(snap, snap.roots, parsed), found: true, received: `\n${renderSnapshot(snap, snap.roots)}` };
+      const got = await this.page.aria(null, template);
+      return { pass: got.matched === true, found: true, received: `\n${got.text}` };
     });
   }
 
