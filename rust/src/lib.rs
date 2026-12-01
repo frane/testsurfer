@@ -22,6 +22,7 @@
 //! }
 //! ```
 
+mod api;
 mod browser;
 mod context;
 mod cookies;
@@ -37,6 +38,7 @@ mod handle;
 mod input;
 pub mod js;
 mod locator;
+mod locator_more;
 mod net;
 mod navigation;
 mod page;
@@ -44,13 +46,16 @@ mod page_events;
 mod query;
 mod selector;
 mod serialize;
+mod storage;
 mod wire;
 
+pub use api::{request, ApiContextOptions, ApiRequestContext, ApiResponse, RequestOptions};
 pub use browser::{Browser, LaunchOptions, Timeouts};
 pub use context::{BrowserContext, ContextOptions};
 pub use cookies::{Cookie, CookieFilter, NewCookie};
 pub use daemon::PINNED_VIBESURFER;
 pub use download::Download;
+pub use storage::{NameValue, OriginState, PersistentContext, StorageState, WebStorage};
 pub use emulation::{Geolocation, HttpCredentials, Media};
 pub use error::{Error, ErrorKind, Result};
 pub use frame::{Frame, FrameLocator};

@@ -535,9 +535,65 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
             };
             EventState::deliver(&p.inner.events, &Event::Download(d));
         }
-        StreamEvent::Sw { .. } => {}
+        StreamEvent::Sw { info } => service_worker_response(ctx, &info),
     }
 }
+
+/// A response a service worker built: a request and its response,
+/// body included, for every non-popup page (the page never asked the
+/// network for it).
+fn service_worker_response(ctx: &BrowserContext, info: &Value) {
+    use base64::Engine as _;
+    let text = |k: &str| info.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let headers = |k: &str| -> crate::net::Headers {
+        info.get(k)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|p| Some((p.get(0)?.as_str()?.to_ascii_lowercase(), p.get(1)?.as_str()?.to_string()))).collect())
+            .unwrap_or_default()
+    };
+    let hub = &ctx.inner.hub;
+    let id = SW_SEQ.fetch_add(1, Ordering::Relaxed);
+    let request = Request {
+        inner: Arc::new(RequestInner {
+            id,
+            url: text("url"),
+            method: text("method"),
+            headers: headers("headers"),
+            post_data: None,
+            resource_type: "fetch".into(),
+            navigation: false,
+            main_frame: true,
+            response: Mutex::new(None),
+            failure: Mutex::new(None),
+            redirected_from: Mutex::new(None),
+            redirected_to: Mutex::new(None),
+            wire: ctx.inner.browser.inner.wire.clone(),
+            session_id: ctx.inner.session_id.clone(),
+        }),
+    };
+    let response = Response {
+        inner: Arc::new(ResponseInner {
+            id,
+            url: text("url"),
+            status: info.get("status").and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok()).unwrap_or(200),
+            status_text: text("statusText"),
+            headers: headers("responseHeaders"),
+            from_service_worker: true,
+            request: request.clone(),
+            body: Some(base64::engine::general_purpose::STANDARD.decode(text("body")).unwrap_or_default()),
+        }),
+    };
+    if let Ok(mut r) = request.inner.response.lock() {
+        *r = Some(response.clone());
+    }
+    let owners: Vec<String> = hub.net_pages().into_iter().map(|(k, _)| k).collect();
+    deliver_to(hub, &owners, &Event::Request(request.clone()));
+    deliver_to(hub, &owners, &Event::Response(response));
+    deliver_to(hub, &owners, &Event::RequestFinished(request));
+}
+
+/// Ids for service worker requests, apart from the proxy's.
+static SW_SEQ: AtomicU64 = AtomicU64::new(1 << 62);
 
 fn deliver_to(hub: &Hub, owners: &[String], e: &Event) {
     for id in owners {

@@ -10,8 +10,9 @@ use vs_protocol::Request;
 use crate::context::BrowserContext;
 use crate::error::{Error, Result};
 
-/// A cookie, as Playwright reports one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A cookie, as Playwright reports one (and saves it in a storage state).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Cookie {
     pub name: String,
     pub value: String,
@@ -38,6 +39,22 @@ pub struct NewCookie {
     pub http_only: bool,
     pub secure: Option<bool>,
     pub same_site: Option<String>,
+}
+
+impl From<&Cookie> for NewCookie {
+    fn from(c: &Cookie) -> Self {
+        Self {
+            name: c.name.clone(),
+            value: c.value.clone(),
+            url: None,
+            domain: Some(c.domain.clone()),
+            path: Some(c.path.clone()),
+            expires: (c.expires > 0).then_some(c.expires),
+            http_only: c.http_only,
+            secure: Some(c.secure),
+            same_site: Some(c.same_site.clone()),
+        }
+    }
 }
 
 impl NewCookie {
@@ -137,7 +154,7 @@ fn goes_with(c: &Cookie, url: &str) -> bool {
 
 impl BrowserContext {
     /// A page whose jar the cookie calls go through.
-    async fn jar_page(&self) -> Result<String> {
+    pub(crate) async fn jar_page(&self) -> Result<String> {
         for p in self.pages().await {
             if let Some(id) = p.inner.page_id().await {
                 return Ok(id);

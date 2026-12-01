@@ -15,4 +15,7 @@ mod events;
 mod frames;
 mod locators;
 mod network;
+mod newer;
+
 mod page;
+mod parity;

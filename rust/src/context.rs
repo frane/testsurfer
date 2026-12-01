@@ -10,6 +10,7 @@ use vs_protocol::Request;
 
 use crate::browser::Browser;
 use crate::emulation::{Geolocation, HttpCredentials, Media};
+use crate::storage::StorageState;
 use crate::error::{Error, Result};
 use crate::events::{self, BoxFuture, Event, Hub};
 use crate::net::{Route, UrlMatcher};
@@ -50,6 +51,8 @@ pub struct ContextOptions {
     pub http_credentials: Option<HttpCredentials>,
     /// Media features every page starts with.
     pub media: Media,
+    /// Cookies and localStorage to start with (`storage_state`).
+    pub storage_state: Option<StorageState>,
 }
 
 impl Default for ContextOptions {
@@ -71,6 +74,7 @@ impl Default for ContextOptions {
             extra_http_headers: Vec::new(),
             http_credentials: None,
             media: Media::default(),
+            storage_state: None,
         }
     }
 }
@@ -122,6 +126,9 @@ impl BrowserContext {
             events::start(&ctx);
         }
         ctx.emulate(crate::emulation::initial(&options)).await?;
+        if let Some(state) = &options.storage_state {
+            ctx.apply_storage_state(state).await?;
+        }
         Ok(ctx)
     }
 

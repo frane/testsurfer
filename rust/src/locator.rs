@@ -58,7 +58,7 @@ pub struct ClickOptions {
 /// A set of elements a chain of queries finds. Cheap to clone.
 #[derive(Clone)]
 pub struct Locator {
-    page: Page,
+    pub(crate) page: Page,
     chain: Chain,
     description: Option<String>,
 }
@@ -444,7 +444,7 @@ impl Locator {
 
     // --- reading ------------------------------------------------------
 
-    async fn read<T: DeserializeOwned>(&self, api: &str, op: &'static str, args: Value) -> Result<T> {
+    pub(crate) async fn read<T: DeserializeOwned>(&self, api: &str, op: &'static str, args: Value) -> Result<T> {
         let v = self.wait_one(api, op, args, None, None).await?;
         serde_json::from_value(v).map_err(|e| Error::new(ErrorKind::Daemon, format!("{api}: unexpected value: {e}")))
     }
