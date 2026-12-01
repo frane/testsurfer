@@ -1,0 +1,45 @@
+//! End-to-end tests for the web, with Playwright's locators, actions and
+//! web-first assertions, on the web view the OS already ships: WKWebView
+//! on macOS, WebKitGTK on Linux, WebView2 on Windows. No browser download.
+//!
+//! testsurfer drives a local [vibesurfer](https://github.com/frane/vibesurfer)
+//! daemon, fetched and started on first use. Locators resolve and wait in
+//! the daemon, so a test here behaves as the same test in testsurfer for
+//! Node, and both behave as Playwright's.
+//!
+//! ```no_run
+//! use testsurfer::{expect, Browser, ByRole};
+//!
+//! #[tokio::test]
+//! async fn sign_in() -> testsurfer::Result<()> {
+//!     let browser = Browser::launch(Default::default()).await?;
+//!     let page = browser.new_page().await?;
+//!     page.goto("https://example.com/login").await?;
+//!     page.get_by_label("Email").fill("ada@example.com").await?;
+//!     page.get_by_role("button", ByRole::default().name("Sign in")).click().await?;
+//!     expect(&page.get_by_role("heading", ByRole::default().name("Dashboard"))).to_be_visible().await?;
+//!     browser.close().await
+//! }
+//! ```
+
+mod browser;
+mod context;
+mod daemon;
+mod engine;
+mod error;
+mod expect;
+mod locator;
+mod page;
+mod query;
+mod selector;
+mod serialize;
+mod wire;
+
+pub use browser::{Browser, LaunchOptions, Timeouts};
+pub use context::{BrowserContext, ContextOptions};
+pub use daemon::PINNED_VIBESURFER;
+pub use error::{Error, ErrorKind, Result};
+pub use expect::{expect, expect_page, LocatorAssertions, PageAssertions, TextOptions};
+pub use locator::{BoundingBox, ClickOptions, InputFile, Locator, MouseButton, SelectOption};
+pub use page::{InputMode, Page};
+pub use query::{re, re_flags, ByRole, Filter, TextMatch, Tristate};
