@@ -52,6 +52,7 @@ mod recording;
 mod selector;
 mod serialize;
 mod storage;
+mod tracing;
 mod wire;
 
 pub use api::{request, ApiContextOptions, ApiRequestContext, ApiResponse, RequestOptions};
@@ -63,6 +64,7 @@ pub use daemon::PINNED_VIBESURFER;
 pub use download::Download;
 pub use recording::{Disposable, RecordVideo, Screencast, ScreencastFrame, ScreencastOptions, Video};
 pub use storage::{NameValue, OriginState, PersistentContext, StorageState, WebStorage};
+pub use tracing::{TraceOptions, Tracing};
 pub use emulation::{Geolocation, HttpCredentials, Media};
 pub use error::{Error, ErrorKind, Result};
 pub use frame::{Frame, FrameLocator};

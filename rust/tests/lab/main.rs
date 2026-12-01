@@ -22,3 +22,4 @@ mod newer;
 mod page;
 mod parity;
 mod sockets;
+mod tracing;
