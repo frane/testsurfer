@@ -19,6 +19,7 @@ use vs_protocol::Request as WireRequest;
 
 use crate::context::BrowserContext;
 use crate::download::{Download, DownloadInner};
+use crate::hooks::{FileChooser, WebSocket, Worker};
 use crate::error::{Error, Result};
 use crate::net::{parse_stream, Headers, Overrides, Request, RequestInner, Response, ResponseInner, Route, Settled, StreamEvent, UrlMatcher};
 use crate::page::{Page, PageInner};
@@ -44,9 +45,16 @@ pub struct ConsoleMessage {
     kind: String,
     text: String,
     args: Vec<Value>,
+    worker: Option<Worker>,
 }
 
 impl ConsoleMessage {
+    /// The worker that logged it, when a worker did.
+    #[must_use]
+    pub fn worker(&self) -> Option<&Worker> {
+        self.worker.as_ref()
+    }
+
     /// `log`, `info`, `warning`, `error` or `debug`.
     #[must_use]
     pub fn kind(&self) -> &str {
@@ -156,6 +164,9 @@ pub enum Event {
     Close,
     Crash,
     Download(Download),
+    WebSocket(WebSocket),
+    Worker(Worker),
+    FileChooser(FileChooser),
     /// A WebSocket, worker or file chooser event, as the shims report it.
     Other(Value),
 }
@@ -180,6 +191,9 @@ impl Event {
             Self::Close => "close",
             Self::Crash => "crash",
             Self::Download(_) => "download",
+            Self::WebSocket(_) => "websocket",
+            Self::Worker(_) => "worker",
+            Self::FileChooser(_) => "filechooser",
             Self::Other(_) => "other",
         }
     }
@@ -221,7 +235,7 @@ fn next_id() -> u64 {
 
 impl EventState {
     /// Hand `e` to waiters (once) and listeners.
-    fn deliver(state: &Mutex<EventState>, e: &Event) {
+    pub(crate) fn deliver(state: &Mutex<EventState>, e: &Event) {
         let listeners: Vec<Listener> = {
             let Ok(mut s) = state.lock() else { return };
             let mut keep = Vec::with_capacity(s.waiters.len());
@@ -606,6 +620,9 @@ fn deliver_to(hub: &Hub, owners: &[String], e: &Event) {
 
 /// A page event the shims recorded.
 fn page_event(page: &Page, e: &Value) {
+    if crate::hooks::hook_event(page, e) {
+        return;
+    }
     let state = &page.inner.events;
     match e.get("t").and_then(Value::as_str).unwrap_or_default() {
         "console" => {
@@ -613,6 +630,7 @@ fn page_event(page: &Page, e: &Value) {
                 kind: e.get("type").and_then(Value::as_str).unwrap_or("log").to_string(),
                 text: e.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
                 args: e.get("args").and_then(Value::as_array).map(|a| a.iter().map(|x| x.get("v").cloned().unwrap_or(Value::Null)).collect()).unwrap_or_default(),
+                worker: e.get("worker").and_then(Value::as_u64).and_then(|id| page.worker(id)),
             };
             if let Ok(mut s) = state.lock() {
                 s.console.push(m.clone());

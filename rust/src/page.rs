@@ -71,6 +71,8 @@ pub(crate) struct PageInner {
     pub(crate) opener: StdMutex<Option<Weak<PageInner>>>,
     /// Document-start scripts of this page (the context's come first).
     pub(crate) init_scripts: StdMutex<Vec<String>>,
+    /// Sockets, socket routes and workers (see `hooks`).
+    pub(crate) hooks: StdMutex<crate::hooks::HookState>,
 }
 
 /// One page (a web view). Cheap to clone; every clone is the same page.
@@ -205,6 +207,7 @@ impl Page {
                 events: StdMutex::new(crate::events::EventState::default()),
                 opener: StdMutex::new(None),
                 init_scripts: StdMutex::new(Vec::new()),
+                hooks: StdMutex::new(crate::hooks::HookState::default()),
             }),
         }
     }
