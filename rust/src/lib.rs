@@ -23,6 +23,7 @@
 //! ```
 
 mod api;
+mod aria;
 mod browser;
 mod clock;
 mod context;

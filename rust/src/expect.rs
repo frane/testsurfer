@@ -365,6 +365,11 @@ impl LocatorAssertions {
         self.timeout.unwrap_or_else(|| self.locator.page().inner.timeouts().expect)
     }
 
+    /// The locator, the time to poll, and whether the assertion is negated.
+    pub(crate) fn parts(&self) -> (&Locator, Duration, bool) {
+        (&self.locator, self.budget(), self.negated)
+    }
+
     fn fail(&self, spec: &Spec, last: Option<&Sample>, error: Option<&str>) -> Error {
         let message = render("locator", Some(&self.locator.to_string()), spec, self.negated, self.budget(), last, error, self.message.as_deref());
         Error::new(ErrorKind::Assertion, message)

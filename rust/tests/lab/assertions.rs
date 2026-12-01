@@ -88,6 +88,24 @@ async fn accessible_name_description_role() -> Result<()> {
 }
 
 #[tokio::test]
+async fn to_match_aria_snapshot() -> Result<()> {
+    let l = lab().await;
+    let page = &l.page;
+    page.goto("/assertions/a11y.html").await?;
+    expect(&page.locator("body"))
+        .to_match_aria_snapshot(
+            r#"
+      - button "Pay"
+      - navigation "Main":
+        - link "Home"
+    "#,
+        )
+        .await?;
+    l.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn expect_poll_and_soft_assertions() -> Result<()> {
     let l = lab().await;
     let page = &l.page;
