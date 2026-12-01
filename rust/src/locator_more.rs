@@ -85,6 +85,15 @@ impl Locator {
     }
 }
 
+impl Locator {
+    /// A PNG of the element, scrolled into view first.
+    pub async fn screenshot(&self) -> Result<Vec<u8>> {
+        self.scroll_into_view_if_needed().await?;
+        let b = self.bounding_box().await?.ok_or_else(|| Error::timeout(format!("locator.screenshot: {self:?} is not rendered")))?;
+        self.page.screenshot_clip(b).await
+    }
+}
+
 fn rand_suffix() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
 }

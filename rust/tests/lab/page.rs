@@ -165,6 +165,25 @@ async fn wait_for_function() -> Result<()> {
 }
 
 #[tokio::test]
+async fn screenshots_element_and_page() -> Result<()> {
+    let l = lab().await;
+    let page = &l.page;
+    page.set_viewport_size(400, 300).await?;
+    page.goto("/page/visual.html").await?;
+    let dpr: f64 = page.evaluate("devicePixelRatio", Value::Null).await?;
+    let width = |png: &[u8]| f64::from(u32::from_be_bytes([png[16], png[17], png[18], png[19]]));
+    let shot = page.locator("#box").screenshot().await?;
+    assert_eq!(&shot[1..4], b"PNG");
+    assert_eq!(width(&shot), 120.0 * dpr);
+    let full = page.screenshot(false).await?;
+    assert_eq!(width(&full), 400.0 * dpr);
+    let b = page.locator("#box").bounding_box().await?.expect("rendered");
+    assert_eq!((b.width, b.height), (120.0, 80.0));
+    l.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn each_test_starts_with_its_own_storage() -> Result<()> {
     let l = lab().await;
     let page = &l.page;

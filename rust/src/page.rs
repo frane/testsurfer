@@ -440,12 +440,29 @@ impl Page {
         }
     }
 
-    /// A PNG of the viewport (or the whole page with `full_page`).
+    /// A PNG of the viewport (or the whole page with `full_page`), at the
+    /// page's device scale factor.
     pub async fn screenshot(&self, full_page: bool) -> Result<Vec<u8>> {
+        self.capture(full_page, None).await
+    }
+
+    /// A PNG of the viewport cropped to `clip` (CSS px).
+    pub async fn screenshot_clip(&self, clip: crate::locator::BoundingBox) -> Result<Vec<u8>> {
+        self.capture(false, Some(clip)).await
+    }
+
+    async fn capture(&self, full_page: bool, clip: Option<crate::locator::BoundingBox>) -> Result<Vec<u8>> {
         let id = self.inner.ensure_open().await?;
-        let mut req = Request::new("vs_capture").arg(id).flag_value("session", self.inner.session_id.clone());
+        let mut req = Request::new("vs_capture")
+            .arg(id)
+            .flag_value("session", self.inner.session_id.clone())
+            // At the page's own devicePixelRatio, which the screen may fix.
+            .flag_value("scale", "device");
         if full_page {
             req = req.flag("full-page");
+        }
+        if let Some(c) = clip {
+            req = req.flag_value("clip", format!("{},{},{},{}", c.x, c.y, c.width, c.height));
         }
         let resp = self.inner.wire.call(&req).await?;
         read_capture(&resp.body).await
