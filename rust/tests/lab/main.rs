@@ -11,3 +11,4 @@ mod support;
 mod actions;
 mod assertions;
 mod locators;
+mod page;

@@ -795,7 +795,10 @@ mod tests {
 
     #[test]
     fn errors_print_as_one_error_line() {
+        // As the Node client: only a message that starts with "Error: " is fatal.
         let e = Error::new(ErrorKind::Page, "locator.x: Error: bad selector");
+        assert_eq!(error_line(&e), ("Error: bad selector".into(), false));
+        let e = Error::new(ErrorKind::Page, "Error: bad selector");
         assert_eq!(error_line(&e), ("Error: bad selector".into(), true));
         let e = Error::new(ErrorKind::ContextDestroyed, "Execution context was destroyed");
         assert_eq!(error_line(&e), ("Error: Execution context was destroyed".into(), false));

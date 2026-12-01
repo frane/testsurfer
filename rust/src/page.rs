@@ -57,6 +57,8 @@ pub(crate) struct PageInner {
     /// location.href as of the last call into the page.
     last_href: StdMutex<String>,
     closed: AtomicBool,
+    /// The mouse's position and pressed button (`page.mouse()`).
+    pub(crate) pointer: StdMutex<crate::input::PointerState>,
 }
 
 /// One page (a web view). Cheap to clone; every clone is the same page.
@@ -143,6 +145,7 @@ impl Page {
                 token: StdMutex::new(String::new()),
                 last_href: StdMutex::new("about:blank".into()),
                 closed: AtomicBool::new(false),
+                pointer: StdMutex::new(crate::input::PointerState::default()),
             }),
         }
     }

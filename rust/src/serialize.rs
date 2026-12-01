@@ -15,6 +15,10 @@ pub(crate) fn encode(v: &Value) -> Value {
             if let (1, Some(id)) = (o.len(), o.get(HANDLE_KEY).and_then(Value::as_u64)) {
                 return json!({ "$t": "h", "v": id });
             }
+            // A value already in the tagged form (see the `js` module).
+            if let (1, Some(tagged)) = (o.len(), o.get(crate::js::RAW_KEY)) {
+                return tagged.clone();
+            }
             let fields: Map<String, Value> = o.iter().map(|(k, x)| (k.clone(), encode(x))).collect();
             json!({ "$t": "o", "v": fields })
         }
