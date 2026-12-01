@@ -28,8 +28,8 @@ import { selectorSettings } from './selectors.ts';
 import { Frame } from './frame.ts';
 import type { MediaOptions } from './media.ts';
 import { serializeValue } from './serialize.ts';
-import { atDeviceScale, cropToBox, writeOut } from './page-capture.ts';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { ConsoleMessage } from './console.ts';
 import type { Dialog } from './dialog.ts';
 import { PageEvents, type EventsHost } from './events.ts';
@@ -49,6 +49,12 @@ import { urlMatches, type UrlMatcher } from './url.ts';
 import type { LayoutRect } from './layout.ts';
 import type { ClickVia, InputMode, ProtocolOptions, Timeouts } from './page-options.ts';
 import { sleep } from './retry.ts';
+
+/** Write `data` to `path`, creating its folder. */
+async function writeOut(path: string, data: Buffer): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, data);
+}
 
 /** Poll interval while waiting for a popup's own window.close() to land. */
 const SELF_CLOSE_POLL_MS = 20;
@@ -511,6 +517,8 @@ export class Page {
     file: string,
     options: RouteFromHarOptions = {},
   ): Promise<void> {
+    // The daemon replays per session: the page's context answers from it too.
+    if (this.ctx && (await this.ctx.daemonRouteFromHAR(file, options))) return;
     const { url, handler, recorder } = harRoute(file, options);
     if (recorder) this.harWriters.push(recorder);
     await this.route(url, handler);
@@ -1070,26 +1078,28 @@ export class Page {
 
   /** Viewport crop of the page around `box` (CSS px), as PNG bytes; written to `path` when given. */
   async screenshotClip(box: BoundingBox, path?: string): Promise<Buffer> {
-    const capture = await readFile(await this.capture(null));
-    const out = cropToBox(capture, await this.evaluate<number>('window.innerWidth'), box, this.dpr);
-    if (path) await writeOut(path, out);
-    return out;
+    return this.screenshot({ clip: box, ...(path ? { path } : {}) });
   }
 
-  /** PNG bytes of the viewport (or the whole page with `fullPage`); written to `path` when given. */
+  /**
+   * PNG bytes of the viewport (or the whole page with `fullPage`, or the
+   * `clip` box in CSS px) at the page's device scale factor, scaled and
+   * cropped by vibesurfer; written to `path` when given.
+   */
   async screenshot(options: { path?: string; fullPage?: boolean; clip?: BoundingBox } = {}): Promise<Buffer> {
-    if (options.clip) return this.screenshotClip(options.clip, options.path);
-    const capture = await readFile(await this.capture(null, options.fullPage ? { fullPage: true } : {}));
-    const out = atDeviceScale(capture, await this.evaluate<number>('window.innerWidth'), this.dpr);
+    const out = await readFile(await this.capture(null, { ...(options.fullPage ? { fullPage: true } : {}), ...(options.clip ? { clip: options.clip } : {}), scale: true }));
     if (options.path) await writeOut(options.path, out);
     return out;
   }
 
   /** PNG of the page, or of one element when `ref` is given. Returns the file path. */
-  async capture(ref: number | null, options: { path?: string; fullPage?: boolean } = {}): Promise<string> {
+  async capture(ref: number | null, options: { path?: string; fullPage?: boolean; clip?: BoundingBox; scale?: boolean } = {}): Promise<string> {
     await this.ensureOpen();
     const flags: Record<string, string | true> = { session: this.sessionId };
     if (options.fullPage) flags['full-page'] = true;
+    // At the page's device scale factor, which the screen may not have.
+    if (options.scale) flags['scale'] = String(this.dpr);
+    if (options.clip) flags['clip'] = [options.clip.x, options.clip.y, options.clip.width, options.clip.height].join(',');
     const args = ref === null ? [this.session.id] : [this.session.id, String(ref)];
     const resp = await this.client.call('vs_capture', args, flags);
     const saved = (resp.body[0] ?? '').trim();

@@ -145,13 +145,14 @@ export class BrowserContext {
     }
     if (o.recordVideo) this.videoDir = o.recordVideo;
     if (o.recordHar) {
-      const rec = new HarRecorder(o.recordHar.path, {
-        content: o.recordHar.omitContent ? 'omit' : (o.recordHar.content ?? (o.recordHar.path.endsWith('.zip') ? 'attach' : 'embed')),
-        ...(o.recordHar.urlFilter ? { urlFilter: o.recordHar.urlFilter } : {}),
-      });
-      this.harWriters.push(rec);
-      this.on('requestfinished', ((req: import('./http.ts').Request) => rec.add(req, req.responseValue ?? null)) as (arg: never) => void);
-      this.on('requestfailed', ((req: import('./http.ts').Request) => rec.add(req, null)) as (arg: never) => void);
+      const content = o.recordHar.omitContent ? 'omit' : (o.recordHar.content ?? (o.recordHar.path.endsWith('.zip') ? 'attach' : 'embed'));
+      const filter = o.recordHar.urlFilter;
+      if (!(await this.daemonHarRecord(o.recordHar.path, content, filter))) {
+        const rec = new HarRecorder(o.recordHar.path, { content, ...(filter ? { urlFilter: filter } : {}) });
+        this.harWriters.push(rec);
+        this.on('requestfinished', ((req: import('./http.ts').Request) => rec.add(req, req.responseValue ?? null)) as (arg: never) => void);
+        this.on('requestfailed', ((req: import('./http.ts').Request) => rec.add(req, null)) as (arg: never) => void);
+      }
     }
     if (o.bypassCSP && !this.intercept) {
       this.cspBypass = true;
@@ -607,6 +608,7 @@ export class BrowserContext {
     file: string,
     options: RouteFromHarOptions = {},
   ): Promise<void> {
+    if (await this.daemonRouteFromHAR(file, options)) return;
     const { url, handler, recorder } = harRoute(file, options);
     if (recorder) this.harWriters.push(recorder);
     await this.route(url, handler);
@@ -614,6 +616,38 @@ export class BrowserContext {
 
   /** @internal HARs being written (routeFromHAR update, recordHar), saved on close. */
   readonly harWriters: HarRecorder[] = [];
+
+  /** The daemon's proxy is writing a HAR for this context (one at a time). */
+  private daemonHar = false;
+
+  /**
+   * Record into `file` in the daemon's proxy (`vs_net_har record`).
+   * False when it cannot: no proxy, a RegExp filter, or a recording
+   * already running; the caller records in Node instead.
+   */
+  private async daemonHarRecord(file: string, content: string, filter?: string | RegExp): Promise<boolean> {
+    if (!this.intercept || this.daemonHar || filter instanceof RegExp) return false;
+    const flags: Record<string, string> = { session: this.sessionId, content };
+    if (filter) flags['url-filter'] = filter;
+    await this.owner.rawCall('vs_net_har', ['record', file], flags);
+    this.daemonHar = true;
+    return true;
+  }
+
+  /**
+   * @internal routeFromHAR in the daemon's proxy: replay before any
+   * route, or with `update` record what the network answers. False when
+   * the proxy cannot take it (no proxy, a RegExp or function matcher).
+   */
+  async daemonRouteFromHAR(file: string, options: RouteFromHarOptions): Promise<boolean> {
+    if (!this.intercept || (options.url !== undefined && typeof options.url !== 'string')) return false;
+    if (options.update) return this.daemonHarRecord(file, options.updateContent ?? (file.endsWith('.zip') ? 'attach' : 'embed'), options.url);
+    const flags: Record<string, string> = { session: this.sessionId };
+    if (options.url) flags['url'] = options.url;
+    if (options.notFound === 'fallback') flags['not-found'] = 'fallback';
+    await this.owner.rawCall('vs_net_har', ['replay', file], flags);
+    return true;
+  }
 
   /** Remove routes for `url`: all of them, or the one with `handler`. */
   async unroute(url: UrlMatcher, handler?: RouteHandler): Promise<void> {
@@ -639,6 +673,10 @@ export class BrowserContext {
   async close(): Promise<void> {
     this.closedFlag = true;
     for (const h of this.harWriters.splice(0)) await h.save().catch(() => {});
+    if (this.daemonHar) {
+      this.daemonHar = false;
+      await this.owner.rawCall('vs_net_har', ['stop'], { session: this.sessionId }).catch(() => {});
+    }
     for (const p of this.open.splice(0)) await p.close().catch(() => {});
     if (this.blankJarPage && !this.ownsSession) {
       await this.owner.rawCall('vs_close', [this.blankJarPage], { session: this.sessionId }).catch(() => {});
