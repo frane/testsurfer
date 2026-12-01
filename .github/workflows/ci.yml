@@ -35,3 +35,35 @@ jobs:
         if: failure()
         shell: bash
         run: cat ~/.vibesurfer/daemon.log 2>/dev/null || echo "no daemon log"
+
+  # The Rust crate (rust/): lints, unit tests, and the lab on the pinned
+  # vibesurfer, as the Node package runs it.
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --lib
+      - uses: ./
+      - name: lab
+        run: cargo test --test lab
+      - name: daemon log
+        if: failure()
+        shell: bash
+        run: cat ~/.vibesurfer/daemon.log 2>/dev/null || echo "no daemon log"
