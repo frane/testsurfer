@@ -35,6 +35,71 @@ pub fn expect_page(page: &Page) -> PageAssertions {
     PageAssertions { page: page.clone(), negated: false, timeout: None }
 }
 
+/// Poll `read` until its value passes, as Playwright's `expect.poll`:
+/// `expect_poll(|| page.title()).to_equal("Done".to_string()).await`.
+pub fn expect_poll<F, Fut, T>(read: F) -> Poll<F>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    Poll { read, timeout: Duration::from_secs(5), intervals: vec![100, 250, 500, 1000] }
+}
+
+/// A value assertion that polls; see [`expect_poll`].
+pub struct Poll<F> {
+    read: F,
+    timeout: Duration,
+    intervals: Vec<u64>,
+}
+
+impl<F, Fut, T> Poll<F>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+    T: PartialEq + std::fmt::Debug,
+{
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Pauses between reads, in milliseconds; the last repeats.
+    #[must_use]
+    pub fn with_intervals(mut self, intervals: &[u64]) -> Self {
+        if !intervals.is_empty() {
+            self.intervals = intervals.to_vec();
+        }
+        self
+    }
+
+    /// Wait until the value equals `want`.
+    pub async fn to_equal(mut self, want: T) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let mut last: Option<std::result::Result<T, Error>> = None;
+        for attempt in 0usize.. {
+            match (self.read)().await {
+                Ok(v) if v == want => return Ok(()),
+                other => last = Some(other),
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let pause = self.intervals[attempt.min(self.intervals.len() - 1)];
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+        }
+        let received = match last {
+            Some(Ok(v)) => format!("{v:?}"),
+            Some(Err(e)) => format!("error: {e}"),
+            None => "nothing".into(),
+        };
+        Err(Error::new(
+            ErrorKind::Assertion,
+            format!("expect.poll: Timeout {}ms exceeded.\n\nExpected: {want:?}\nReceived: {received}\n", self.timeout.as_millis()),
+        ))
+    }
+}
+
 /// What a matcher's header and lines print.
 struct Spec {
     name: &'static str,

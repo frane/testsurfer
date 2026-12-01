@@ -39,7 +39,7 @@ pub use browser::{Browser, LaunchOptions, Timeouts};
 pub use context::{BrowserContext, ContextOptions};
 pub use daemon::PINNED_VIBESURFER;
 pub use error::{Error, ErrorKind, Result};
-pub use expect::{expect, expect_page, LocatorAssertions, PageAssertions, TextOptions};
+pub use expect::{expect, expect_page, expect_poll, LocatorAssertions, PageAssertions, Poll, TextOptions};
 pub use locator::{BoundingBox, ClickOptions, InputFile, Locator, MouseButton, SelectOption};
 pub use page::{InputMode, Page};
 pub use query::{re, re_flags, ByRole, Filter, TextMatch, Tristate};
