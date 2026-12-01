@@ -10,6 +10,8 @@ mod support;
 
 mod actions;
 mod assertions;
+mod events;
 mod frames;
 mod locators;
+mod network;
 mod page;

@@ -18,8 +18,9 @@ use tokio::sync::oneshot;
 use vs_protocol::Request as WireRequest;
 
 use crate::context::BrowserContext;
+use crate::download::{Download, DownloadInner};
 use crate::error::{Error, Result};
-use crate::net::{parse_stream, Overrides, Request, RequestInner, Response, ResponseInner, Route, Settled, StreamEvent, UrlMatcher};
+use crate::net::{parse_stream, Headers, Overrides, Request, RequestInner, Response, ResponseInner, Route, Settled, StreamEvent, UrlMatcher};
 use crate::page::{Page, PageInner};
 use crate::wire::Wire;
 
@@ -154,6 +155,7 @@ pub enum Event {
     Load,
     Close,
     Crash,
+    Download(Download),
     /// A WebSocket, worker or file chooser event, as the shims report it.
     Other(Value),
 }
@@ -177,6 +179,7 @@ impl Event {
             Self::Load => "load",
             Self::Close => "close",
             Self::Crash => "crash",
+            Self::Download(_) => "download",
             Self::Other(_) => "other",
         }
     }
@@ -206,6 +209,8 @@ pub(crate) struct EventState {
     pub(crate) console: Vec<ConsoleMessage>,
     pub(crate) errors: Vec<PageError>,
     pub(crate) requests: Vec<Request>,
+    /// `set_extra_http_headers`, lowercase names.
+    pub(crate) extra_headers: Headers,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -268,6 +273,10 @@ pub(crate) struct Hub {
     requests: Mutex<HashMap<u64, (Request, Vec<String>)>>,
     routing: AtomicBool,
     pub(crate) state: Mutex<EventState>,
+    /// Where a redirect leads, to the request that redirected.
+    redirects: Mutex<HashMap<String, Request>>,
+    /// Each page's last main-document response (what `goto` returns).
+    pub(crate) last_nav: Mutex<HashMap<String, Response>>,
 }
 
 impl Hub {
@@ -295,6 +304,23 @@ impl Hub {
             .map(|p| p.values().filter_map(Weak::upgrade).any(|pg| pg.events.lock().map(|s| !s.routes.is_empty()).unwrap_or(false)))
             .unwrap_or(false);
         page_routes || self.state.lock().map(|s| !s.routes.is_empty()).unwrap_or(false)
+    }
+
+    /// The context's extra headers, then the pages'.
+    fn extra_headers<'a>(&self, pages: impl Iterator<Item = &'a Page>) -> Headers {
+        let mut out = self.state.lock().map(|s| s.extra_headers.clone()).unwrap_or_default();
+        for p in pages {
+            if let Ok(s) = p.inner.events.lock() {
+                out.extend(s.extra_headers.clone());
+            }
+        }
+        out
+    }
+
+    fn any_extra_headers(&self) -> bool {
+        let pages = self.pages.lock().map(|p| p.values().filter_map(Weak::upgrade).collect::<Vec<_>>()).unwrap_or_default();
+        pages.iter().any(|pg| pg.events.lock().is_ok_and(|s| !s.extra_headers.is_empty()))
+            || self.state.lock().is_ok_and(|s| !s.extra_headers.is_empty())
     }
 }
 
@@ -337,8 +363,20 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
                 }
             }
         }
-        StreamEvent::Req { id, method, url, kind, nav, main_frame, headers, body } => {
+        StreamEvent::Req { id, method, url, kind, nav, main_frame, mut headers, body } => {
             let browser = &ctx.inner.browser.inner;
+            // A popup's own navigation goes to the popup; the rest to every other page.
+            let popup = if nav && main_frame { hub.pending_popup.lock().ok().and_then(|mut p| p.take()) } else { None };
+            let owners: Vec<(String, Page)> = match popup.and_then(|id| hub.page(&id).map(|p| (id, p))) {
+                Some(p) => vec![p],
+                None => hub.net_pages(),
+            };
+            // Extra headers are part of the request, as handlers and listeners see it.
+            let extra = hub.extra_headers(owners.iter().map(|(_, p)| p));
+            let extended = !extra.is_empty();
+            headers.extend(extra);
+            // A hop of a redirect already reported: linked, and let through without routes.
+            let from = hub.redirects.lock().ok().and_then(|mut r| r.remove(&url));
             let request = Request {
                 inner: Arc::new(RequestInner {
                     id,
@@ -351,16 +389,17 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
                     main_frame,
                     response: Mutex::new(None),
                     failure: Mutex::new(None),
+                    redirected_from: Mutex::new(from.clone()),
+                    redirected_to: Mutex::new(None),
                     wire: browser.wire.clone(),
                     session_id: ctx.inner.session_id.clone(),
                 }),
             };
-            // A popup's own navigation goes to the popup; the rest to every other page.
-            let popup = if nav && main_frame { hub.pending_popup.lock().ok().and_then(|mut p| p.take()) } else { None };
-            let owners: Vec<(String, Page)> = match popup.and_then(|id| hub.page(&id).map(|p| (id, p))) {
-                Some(p) => vec![p],
-                None => hub.net_pages(),
-            };
+            if let Some(f) = &from {
+                if let Ok(mut to) = f.inner.redirected_to.lock() {
+                    *to = Some(request.clone());
+                }
+            }
             if let Ok(mut r) = hub.requests.lock() {
                 r.insert(id, (request.clone(), owners.iter().map(|(k, _)| k.clone()).collect()));
             }
@@ -375,9 +414,10 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
             }
             EventState::deliver(&hub.state, &Event::Request(request.clone()));
             if hub.routing.load(Ordering::SeqCst) {
-                let pages: Vec<Page> = owners.into_iter().map(|(_, p)| p).collect();
+                let pages: Vec<Page> = if from.is_some() { Vec::new() } else { owners.into_iter().map(|(_, p)| p).collect() };
                 let ctx = ctx.clone();
-                tokio::spawn(async move { route(&ctx, request, pages).await });
+                let skip_routes = from.is_some();
+                tokio::spawn(async move { route(&ctx, request, pages, skip_routes, extended).await });
             }
         }
         StreamEvent::Res { id, status, url, reason, headers } => {
@@ -396,6 +436,21 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
             };
             if let Ok(mut r) = request.inner.response.lock() {
                 *r = Some(response.clone());
+            }
+            let redirect = (300..400).contains(&status);
+            if redirect {
+                if let Some(loc) = response.header("location") {
+                    let next = crate::page::resolve_against(Some(response.url()), loc);
+                    if let Ok(mut r) = hub.redirects.lock() {
+                        r.insert(next, request.clone());
+                    }
+                }
+            } else if request.is_navigation_request() && request.inner.main_frame {
+                for owner in &owners {
+                    if let Ok(mut n) = hub.last_nav.lock() {
+                        n.insert(owner.clone(), response.clone());
+                    }
+                }
             }
             deliver_to(hub, &owners, &Event::Response(response));
         }
@@ -472,6 +527,13 @@ fn dispatch(ctx: &BrowserContext, ev: StreamEvent) {
                     }
                 }
             });
+        }
+        StreamEvent::Download { page, id, filename, size, mime, url, error } => {
+            let Some(p) = hub.page(&page) else { return };
+            let d = Download {
+                inner: Arc::new(DownloadInner { page: p.clone(), id, filename, size, mime, url, error, saved: tokio::sync::OnceCell::new() }),
+            };
+            EventState::deliver(&p.inner.events, &Event::Download(d));
         }
         StreamEvent::Sw { .. } => {}
     }
@@ -553,10 +615,15 @@ fn page_event(page: &Page, e: &Value) {
 }
 
 /// Run the routes for a held request: the owning pages' first, then
-/// the context's; with none deciding, it continues.
-async fn route(ctx: &BrowserContext, request: Request, pages: Vec<Page>) {
-    let mut fallthrough = Overrides::default();
-    let states: Vec<&Mutex<EventState>> = pages.iter().map(|p| &p.inner.events).chain(std::iter::once(&ctx.inner.hub.state)).collect();
+/// the context's; with none deciding, it continues. A redirect hop
+/// skips them. Extra headers go on whichever way it continues.
+async fn route(ctx: &BrowserContext, request: Request, pages: Vec<Page>, skip_routes: bool, extended: bool) {
+    let mut fallthrough = Overrides { headers: extended.then(|| request.inner.headers.clone()), ..Overrides::default() };
+    let states: Vec<&Mutex<EventState>> = if skip_routes {
+        Vec::new()
+    } else {
+        pages.iter().map(|p| &p.inner.events).chain(std::iter::once(&ctx.inner.hub.state)).collect()
+    };
     for state in states {
         // Later routes take precedence, as in Playwright.
         let entries: Vec<(u64, RouteHandler)> = {
@@ -596,9 +663,9 @@ async fn route(ctx: &BrowserContext, request: Request, pages: Vec<Page>) {
 }
 
 impl Hub {
-    /// Hold requests while any route exists.
+    /// Hold requests while any route or extra header exists.
     pub(crate) async fn sync_routing(&self, wire: &Wire, session_id: &str) -> Result<()> {
-        let want = self.any_routes();
+        let want = self.any_routes() || self.any_extra_headers();
         if self.routing.swap(want, Ordering::SeqCst) != want {
             let req = WireRequest::new("vs_net_route").arg(if want { "on" } else { "off" }).flag_value("session", session_id);
             wire.call(&req).await?;

@@ -14,9 +14,13 @@ use crate::browser::Timeouts;
 use crate::context::BrowserContext;
 use crate::error::{Error, ErrorKind, Result};
 use crate::locator::Locator;
+use crate::net::Response;
 use crate::query::{ByRole, Chain, Query, Step, TextMatch};
 use crate::serialize::{encode, js_string};
 use crate::wire::Wire;
+
+/// How long `goto` waits for the stream reader to hand over the document's response.
+const NAV_RESPONSE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Cursor and keyboard cadence for trusted input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -265,31 +269,69 @@ impl Page {
     }
 
     /// Navigate to `url` (relative to the base URL when one is set) and
-    /// wait for it to load.
-    pub async fn goto(&self, url: &str) -> Result<()> {
+    /// wait for it to load. Returns the main document's response, after
+    /// redirects, in a context with events; `None` otherwise.
+    pub async fn goto(&self, url: &str) -> Result<Option<Response>> {
         let url = self.resolve_url(url);
+        let events = self.inner.context.inner.events;
         let mut slot = self.inner.page_id.lock().await;
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(Error::usage("page.goto: Target page, context or browser has been closed"));
         }
-        match slot.as_ref() {
+        // With events, the page joins the hub before its document's
+        // request, so open blank first.
+        let hub = &self.inner.context.inner.hub;
+        if slot.is_none() && events {
+            *slot = Some(self.inner.open_view("about:blank").await?);
+            // Routes and extra headers set before the page existed hold requests now.
+            hub.sync_routing(&self.inner.wire, &self.inner.session_id).await?;
+        }
+        let id = match slot.as_ref() {
             Some(id) => {
+                if let Ok(mut n) = hub.last_nav.lock() {
+                    n.remove(id);
+                }
                 let req = Request::new("vs_goto").arg(id.clone()).arg(url.clone()).flag_value("session", self.inner.session_id.clone());
                 let resp = self.inner.wire.call(&req).await.map_err(|e| navigation_error(&url, e))?;
                 self.inner.set_token(&resp.token);
                 self.inner.note_location(&url);
+                id.clone()
             }
             None => {
                 let id = self.inner.open_view(&url).await.map_err(|e| navigation_error(&url, e))?;
-                *slot = Some(id);
+                *slot = Some(id.clone());
+                id
             }
-        }
+        };
         drop(slot);
         // The engine reports the URL as loaded, which a redirect changes.
         if let Ok(Value::String(href)) = self.inner.engine_call("location.href", None).await {
             self.inner.note_location(&href);
         }
-        Ok(())
+        if !events || url.starts_with("about:") || url.starts_with("data:") {
+            return Ok(None);
+        }
+        // The response line is on the stream before the load ends; the
+        // reader may not have handed it over yet.
+        let deadline = tokio::time::Instant::now() + NAV_RESPONSE_GRACE;
+        loop {
+            if let Some(r) = hub.last_nav.lock().ok().and_then(|n| n.get(&id).cloned()) {
+                return Ok(Some(r));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Headers every later request of the page carries.
+    pub async fn set_extra_http_headers(&self, headers: &[(&str, &str)]) -> Result<()> {
+        if let Ok(mut s) = self.inner.events.lock() {
+            s.extra_headers = headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), (*v).to_string())).collect();
+        }
+        let ctx = &self.inner.context.inner;
+        ctx.hub.sync_routing(&ctx.browser.inner.wire, &ctx.session_id).await
     }
 
     /// The page's URL as of the last call into it (actions, reads and
@@ -329,7 +371,7 @@ impl Page {
             self.wait_for_function("document.readyState === 'complete'", self.inner.timeouts().navigation).await?;
             return Ok(());
         }
-        self.goto(&format!("data:text/html;charset=utf-8,{}", percent_encode(html))).await
+        self.goto(&format!("data:text/html;charset=utf-8,{}", percent_encode(html))).await.map(|_| ())
     }
 
     /// Run `expression` in the page: an expression, or a function source

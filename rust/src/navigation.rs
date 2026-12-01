@@ -131,7 +131,7 @@ impl Page {
     /// Load the current URL again.
     pub async fn reload(&self) -> Result<()> {
         let here: String = self.evaluate("location.href", Value::Null).await?;
-        self.goto(&here).await
+        self.goto(&here).await.map(|_| ())
     }
 }
 

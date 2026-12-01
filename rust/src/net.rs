@@ -36,6 +36,9 @@ pub(crate) struct RequestInner {
     pub main_frame: bool,
     pub response: Mutex<Option<Response>>,
     pub failure: Mutex<Option<String>>,
+    /// The hop before this one, when a redirect led here.
+    pub redirected_from: Mutex<Option<Request>>,
+    pub redirected_to: Mutex<Option<Request>>,
     pub(crate) wire: Wire,
     pub(crate) session_id: String,
 }
@@ -105,6 +108,18 @@ impl Request {
     #[must_use]
     pub fn failure(&self) -> Option<String> {
         self.inner.failure.lock().ok().and_then(|f| f.clone())
+    }
+
+    /// The request whose redirect led to this one.
+    #[must_use]
+    pub fn redirected_from(&self) -> Option<Request> {
+        self.inner.redirected_from.lock().ok().and_then(|r| r.clone())
+    }
+
+    /// The request this one redirected to.
+    #[must_use]
+    pub fn redirected_to(&self) -> Option<Request> {
+        self.inner.redirected_to.lock().ok().and_then(|r| r.clone())
     }
 }
 
@@ -228,6 +243,37 @@ impl Fulfill {
     #[must_use]
     pub fn json(value: &serde_json::Value) -> Self {
         Self { body: value.to_string().into_bytes(), content_type: Some("application/json".into()), ..Self::default() }
+    }
+
+    /// `response` as it came (from `Route::fetch`), to pass on or change.
+    #[must_use]
+    pub fn from_response(response: &Response) -> Self {
+        let mut headers = response.headers().clone();
+        // The body may change; the daemon sets its length.
+        for h in ["content-length", "content-encoding", "transfer-encoding"] {
+            headers.remove(h);
+        }
+        Self {
+            status: Some(response.status()),
+            headers,
+            content_type: None,
+            body: response.inner.body.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Replace the body with `value` as JSON.
+    #[must_use]
+    pub fn with_json(mut self, value: &serde_json::Value) -> Self {
+        self.body = value.to_string().into_bytes();
+        self.content_type = Some("application/json".into());
+        self
+    }
+
+    /// Replace the body.
+    #[must_use]
+    pub fn with_body(mut self, body: impl Into<Vec<u8>>) -> Self {
+        self.body = body.into();
+        self
     }
 
     #[must_use]
@@ -459,6 +505,8 @@ pub(crate) enum StreamEvent {
     Ev { page: String, events: Vec<serde_json::Value> },
     /// A response a service worker built (base64 JSON).
     Sw { info: serde_json::Value },
+    /// A file the page saved, captured by the daemon.
+    Download { page: String, id: u64, filename: String, size: u64, mime: String, url: String, error: Option<String> },
 }
 
 fn field<'a>(parts: &[&'a str], key: &str) -> Option<&'a str> {
@@ -517,6 +565,18 @@ pub(crate) fn parse_stream(lines: &[String]) -> Vec<StreamEvent> {
             },
             Some("ev") => StreamEvent::Ev { page: text(1), events: serde_json::from_slice(&unb64(&text(2))).unwrap_or_default() },
             Some("sw") => StreamEvent::Sw { info: serde_json::from_slice(&unb64(&text(1))).unwrap_or_default() },
+            Some("download") => {
+                let s = |i: usize| String::from_utf8_lossy(&unb64(&text(i))).into_owned();
+                StreamEvent::Download {
+                    page: text(1),
+                    id: num(2),
+                    filename: s(3),
+                    size: num(4),
+                    mime: s(5),
+                    url: s(6),
+                    error: field(&parts, "err").map(|e| String::from_utf8_lossy(&unb64(e)).into_owned()),
+                }
+            }
             _ => continue,
         };
         out.push(ev);

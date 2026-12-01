@@ -24,7 +24,9 @@
 
 mod browser;
 mod context;
+mod cookies;
 mod daemon;
+mod download;
 mod engine;
 mod events;
 mod error;
@@ -45,7 +47,9 @@ mod wire;
 
 pub use browser::{Browser, LaunchOptions, Timeouts};
 pub use context::{BrowserContext, ContextOptions};
+pub use cookies::{Cookie, CookieFilter, NewCookie};
 pub use daemon::PINNED_VIBESURFER;
+pub use download::Download;
 pub use error::{Error, ErrorKind, Result};
 pub use frame::{Frame, FrameLocator};
 pub use events::{BoxFuture, ConsoleMessage, Dialog, Event, PageError};
