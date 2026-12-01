@@ -10,5 +10,6 @@ mod support;
 
 mod actions;
 mod assertions;
+mod frames;
 mod locators;
 mod page;
