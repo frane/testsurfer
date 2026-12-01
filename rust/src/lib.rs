@@ -24,6 +24,7 @@
 
 mod api;
 mod browser;
+mod clock;
 mod context;
 mod cookies;
 mod daemon;
@@ -51,6 +52,7 @@ mod wire;
 
 pub use api::{request, ApiContextOptions, ApiRequestContext, ApiResponse, RequestOptions};
 pub use browser::{Browser, LaunchOptions, Timeouts};
+pub use clock::{Clock, ClockTime};
 pub use context::{BrowserContext, ContextOptions};
 pub use cookies::{Cookie, CookieFilter, NewCookie};
 pub use daemon::PINNED_VIBESURFER;
