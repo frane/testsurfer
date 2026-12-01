@@ -74,12 +74,21 @@ export class BrowserContext {
     this.sessionId = sessionId;
     this.ownsSession = ownsSession;
     this.intercept = intercept;
-    this.request = new APIRequestContext(
-      owner.base,
-      { cookies: () => this.cookies(), store: (list) => this.storeCookies(list) },
-      () => this.extraHeaders,
-    );
+    // The context's jar, through one of its pages: the requests and the
+    // pages share cookies both ways.
+    const ctx = this;
+    this.request = new APIRequestContext(owner.base, {
+      call: async (args) => (await owner.rawCall('vs_request', args, { session: sessionId, page: await this.jarPage() })).body,
+      cookies: () => this.cookies(),
+      extraHeaders: () => this.extraHeaders,
+      get ignoreHTTPSErrors() {
+        return ctx.insecure;
+      },
+    });
   }
+
+  /** ignoreHTTPSErrors was set: API requests skip certificate checks too. */
+  private insecure = false;
 
   /** HTTP calls from the test process that share this context's cookies (Playwright's context.request). */
   readonly request: APIRequestContext;
@@ -122,6 +131,7 @@ export class BrowserContext {
    */
   async configure(o: ContextOptions): Promise<void> {
     for (const p of o.permissions ?? []) this.granted.add(p);
+    if (o.ignoreHTTPSErrors) this.insecure = true;
     if (o.serviceWorkers === 'block') {
       await this.addInitScript(`(() => { if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.reject(new DOMException('Service workers are blocked', 'SecurityError')); })();`);
     }
@@ -292,12 +302,6 @@ export class BrowserContext {
     const r = await this.owner.rawCall('vs_cookies', args, { session: this.sessionId });
     const wire = JSON.parse(r.body[0] ?? '[]') as WireCookie[];
     return wire.map(fromWire);
-  }
-
-  /** @internal Put cookies a response set into the jar. */
-  async storeCookies(list: WireCookie[]): Promise<void> {
-    if (!this.owner.hostCookies) return;
-    await this.jar('set', list);
   }
 
   /** The context's cookies, HttpOnly included; with `urls`, only those that go with a request to one of them. */

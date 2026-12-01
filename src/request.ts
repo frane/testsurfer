@@ -1,18 +1,26 @@
 /**
- * page.request / context.request: HTTP calls from the test process
- * (Playwright's APIRequestContext). Requests go out through Node's
- * fetch. With a jar (a context's), each request carries the jar's
- * cookies for its URL and every Set-Cookie of every redirect hop goes
- * back into the jar, so the page and the requests share one login.
+ * page.request / context.request: HTTP calls that are not the page's
+ * own (Playwright's APIRequestContext). vibesurfer sends them
+ * (`vs_request`): it follows redirects and keeps cookies in a jar. A
+ * context's requests use the context's jar, shared with its pages both
+ * ways; request.newContext() gets a jar of its own in the daemon.
  */
 
-import { cookieHeader, fromWire, parseSetCookie, type Cookie, type StorageState, type WireCookie } from './cookies.ts';
-import { APIResponse } from './http.ts';
+import { fromWire, toWire, type Cookie, type StorageState, type WireCookie } from './cookies.ts';
+import { WireError } from './errors.ts';
+import type { APIResponse } from './http.ts';
+import { parseFetchReply } from './net.ts';
 
-/** Where an APIRequestContext reads and stores cookies. */
-export interface CookieJar {
+/** Where an APIRequestContext's requests go: a vs_request call with the jar's flags. */
+export interface RequestTarget {
+  /** `vs_request <args>` with the session and jar flags; resolves the reply's body lines. */
+  call(args: string[]): Promise<string[]>;
+  /** The jar's cookies, for storageState(). */
   cookies(): Promise<Cookie[]>;
-  store(cookies: WireCookie[]): Promise<void>;
+  /** Headers every request carries (setExtraHTTPHeaders, newContext options). */
+  extraHeaders(): Record<string, string>;
+  ignoreHTTPSErrors?: boolean;
+  dispose?(): Promise<void>;
 }
 
 export interface RequestOptions {
@@ -43,80 +51,60 @@ function requestURL(url: string, baseURL: string | undefined, params: RequestOpt
 }
 
 /** The body for `form` or `data`, setting a content-type in `headers` unless one is given. */
-function encodeBody(options: RequestOptions, headers: Record<string, string>): string | Buffer | undefined {
+function encodeBody(options: RequestOptions, headers: Record<string, string>): Buffer | undefined {
+  const has = (k: string) => Object.keys(headers).some((h) => h.toLowerCase() === k);
   if (options.form) {
-    headers['content-type'] ??= 'application/x-www-form-urlencoded';
-    return new URLSearchParams(Object.entries(options.form).map(([k, v]): [string, string] => [k, String(v)])).toString();
+    if (!has('content-type')) headers['content-type'] = 'application/x-www-form-urlencoded';
+    return Buffer.from(new URLSearchParams(Object.entries(options.form).map(([k, v]): [string, string] => [k, String(v)])).toString());
   }
   if (options.data === undefined) return undefined;
-  if (typeof options.data === 'string' || Buffer.isBuffer(options.data)) return options.data;
-  headers['content-type'] ??= 'application/json';
-  return JSON.stringify(options.data);
+  if (typeof options.data === 'string') return Buffer.from(options.data);
+  if (Buffer.isBuffer(options.data)) return options.data;
+  if (!has('content-type')) headers['content-type'] = 'application/json';
+  return Buffer.from(JSON.stringify(options.data));
 }
 
 export class APIRequestContext {
   private readonly baseURL: string | undefined;
-  private readonly jar: CookieJar | null;
-  private readonly extraHeaders: () => Record<string, string>;
+  private readonly target: RequestTarget;
 
-  constructor(baseURL?: string, jar?: CookieJar, extraHeaders?: () => Record<string, string>) {
+  constructor(baseURL: string | undefined, target: RequestTarget) {
     this.baseURL = baseURL;
-    this.jar = jar ?? null;
-    this.extraHeaders = extraHeaders ?? (() => ({}));
+    this.target = target;
   }
 
   async fetch(urlOrRequest: string, options: RequestOptions = {}): Promise<APIResponse> {
-    let current = requestURL(urlOrRequest, this.baseURL, options.params).href;
-    const headers: Record<string, string> = { ...options.headers };
-    let body = encodeBody(options, headers);
-    let method = options.method ?? (body !== undefined ? 'POST' : 'GET');
-    const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
-    const signal = AbortSignal.timeout(options.timeout ?? DEFAULT_TIMEOUT_MS);
-    let res: Response;
-    for (let hop = 0; ; hop++) {
-      res = await this.hop(current, method, headers, body, signal);
-      const location = res.headers.get('location');
-      const redirect = !!location && res.status >= 300 && res.status < 400 && res.status !== 304;
-      if (!redirect || maxRedirects === 0) break;
-      if (hop >= maxRedirects) throw new Error('apiRequestContext.fetch: Max redirect count exceeded');
-      await res.arrayBuffer().catch(() => {});
-      current = new URL(location, current).href;
-      // 303, and 301/302 after a POST, follow with a GET and no body.
-      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
-        method = 'GET';
-        body = undefined;
-        for (const k of Object.keys(headers)) if (/^content-/i.test(k)) delete headers[k];
-      }
-    }
-    const out = new APIResponse({
-      url: current,
-      status: res.status,
-      statusText: res.statusText,
-      headers: Object.fromEntries(res.headers.entries()),
-      body: Buffer.from(await res.arrayBuffer()),
+    const url = requestURL(urlOrRequest, this.baseURL, options.params).href;
+    const headers: Record<string, string> = { ...this.target.extraHeaders(), ...options.headers };
+    const body = encodeBody(options, headers);
+    const spec: Record<string, unknown> = {
+      method: (options.method ?? (body !== undefined ? 'POST' : 'GET')).toUpperCase(),
+      url,
+      headers,
+      maxRedirects: options.maxRedirects ?? DEFAULT_MAX_REDIRECTS,
+    };
+    if (body !== undefined) spec['body'] = body.toString('base64');
+    if (this.target.ignoreHTTPSErrors) spec['ignoreHttpsErrors'] = true;
+    const timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    const sent = this.target.call(['fetch', Buffer.from(JSON.stringify(spec)).toString('base64')]);
+    const late = new Promise<never>((_, reject) => {
+      if (timeout > 0) timer = setTimeout(() => reject(new Error(`apiRequestContext.fetch: Request timed out after ${timeout}ms`)), timeout);
     });
+    let lines: string[];
+    try {
+      lines = await Promise.race([sent, late]);
+    } catch (e) {
+      if (e instanceof WireError) throw new Error(`apiRequestContext.fetch: ${e.args.join(' ').replace(/^"?vs_request: /, '').replace(/"$/, '')}`);
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+    const out = parseFetchReply(lines, url);
     if (options.failOnStatusCode && !out.ok()) {
       throw new Error(`apiRequestContext.fetch: ${out.status()} ${out.statusText()}`);
     }
     return out;
-  }
-
-  /** One request, without following redirects; cookies come from and go back to the jar. */
-  private async hop(url: string, method: string, headers: Record<string, string>, body: string | Buffer | undefined, signal: AbortSignal): Promise<Response> {
-    const h: Record<string, string> = { ...this.extraHeaders(), ...headers };
-    const hasCookie = Object.keys(h).some((k) => k.toLowerCase() === 'cookie');
-    if (this.jar && !hasCookie) {
-      const c = cookieHeader(await this.jar.cookies(), url);
-      if (c) h['cookie'] = c;
-    }
-    const init: RequestInit = { method, headers: h, redirect: 'manual', signal };
-    if (body !== undefined) init.body = body;
-    const res = await fetch(url, init);
-    if (this.jar) {
-      const set = res.headers.getSetCookie().map((v) => parseSetCookie(v, url)).filter((c): c is WireCookie => c !== null);
-      if (set.length) await this.jar.store(set);
-    }
-    return res;
   }
 
   get(url: string, options: RequestOptions = {}): Promise<APIResponse> {
@@ -137,36 +125,19 @@ export class APIRequestContext {
   delete(url: string, options: RequestOptions = {}): Promise<APIResponse> {
     return this.fetch(url, { ...options, method: 'DELETE' });
   }
-  async dispose(): Promise<void> {}
+
+  async dispose(): Promise<void> {
+    await this.target.dispose?.();
+  }
 
   /** The jar's cookies (and no origins: a request context has no storage), as Playwright saves them. */
   async storageState(options: { path?: string } = {}): Promise<StorageState> {
-    const state: StorageState = { cookies: this.jar ? await this.jar.cookies() : [], origins: [] };
+    const state: StorageState = { cookies: await this.target.cookies(), origins: [] };
     if (options.path) {
       const fs = await import('node:fs/promises');
       await fs.writeFile(options.path, JSON.stringify(state, null, 2));
     }
     return state;
-  }
-}
-
-/** A cookie jar in memory, for request.newContext(). */
-class MemoryJar implements CookieJar {
-  private jar: Cookie[] = [];
-  async cookies(): Promise<Cookie[]> {
-    const now = Date.now() / 1000;
-    this.jar = this.jar.filter((c) => c.expires < 0 || c.expires > now);
-    return [...this.jar];
-  }
-  async store(list: WireCookie[]): Promise<void> {
-    for (const w of list) {
-      const c = fromWire(w);
-      this.jar = this.jar.filter((x) => !(x.name === c.name && x.domain === c.domain && x.path === c.path));
-      if (c.expires < 0 || c.expires > Date.now() / 1000) this.jar.push(c);
-    }
-  }
-  load(cookies: Cookie[]): void {
-    this.jar = [...cookies];
   }
 }
 
@@ -179,26 +150,36 @@ export interface NewRequestContextOptions {
   userAgent?: string;
 }
 
-/** Playwright's `request`: API request contexts of their own, outside any browser. */
+let jarSeq = 0;
+
+/** Playwright's `request`: API request contexts of their own, outside any browser context. */
 export const request = {
   async newContext(options: NewRequestContextOptions = {}): Promise<APIRequestContext> {
-    const jar = new MemoryJar();
+    const { Browser } = await import('./browser.ts');
+    const browser = await Browser.launch();
+    const jar = `api-${process.pid}-${++jarSeq}`;
+    const jarCall = async (args: string[]) => (await browser.rawCall('vs_request', ['jar', jar, ...args])).body;
     if (options.storageState) {
       const st: StorageState =
         typeof options.storageState === 'string'
           ? (JSON.parse(await (await import('node:fs/promises')).readFile(options.storageState, 'utf8')) as StorageState)
           : options.storageState;
-      jar.load(st.cookies ?? []);
+      const wire = (st.cookies ?? []).map(toWire);
+      await jarCall(['set', Buffer.from(JSON.stringify(wire)).toString('base64')]);
     }
     const headers: Record<string, string> = { ...(options.extraHTTPHeaders ?? {}) };
     if (options.userAgent) headers['user-agent'] = options.userAgent;
-    const creds = options.httpCredentials;
-    const extra = (): Record<string, string> => {
-      const h = { ...headers };
-      if (creds) h['authorization'] = `Basic ${Buffer.from(`${creds.username}:${creds.password}`).toString('base64')}`;
-      return h;
-    };
-    if (options.ignoreHTTPSErrors) process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
-    return new APIRequestContext(options.baseURL, jar, extra);
+    const c = options.httpCredentials;
+    if (c) headers['authorization'] = `Basic ${Buffer.from(`${c.username}:${c.password}`).toString('base64')}`;
+    return new APIRequestContext(options.baseURL, {
+      call: async (args) => (await browser.rawCall('vs_request', args, { session: browser.sessionId, jar })).body,
+      cookies: async () => (JSON.parse((await jarCall(['list']))[0] ?? '[]') as WireCookie[]).map(fromWire),
+      extraHeaders: () => headers,
+      ...(options.ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
+      dispose: async () => {
+        await jarCall(['drop']).catch(() => {});
+        await browser.close();
+      },
+    });
   },
 };

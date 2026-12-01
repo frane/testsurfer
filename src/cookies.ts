@@ -93,54 +93,6 @@ export function matches(c: Cookie, url: string): boolean {
   return true;
 }
 
-/** The `Cookie` header for a request to `url`, longest path first; undefined when none apply. */
-export function cookieHeader(jar: Cookie[], url: string): string | undefined {
-  const picked = jar.filter((c) => matches(c, url)).sort((a, b) => b.path.length - a.path.length);
-  return picked.length ? picked.map((c) => `${c.name}=${c.value}`).join('; ') : undefined;
-}
-
-/** One `Set-Cookie` header of a response to `url`, as a cookie for the jar; null when it is not valid for that URL. */
-export function parseSetCookie(header: string, url: string): WireCookie | null {
-  const u = new URL(url);
-  const [pair, ...attrs] = header.split(';');
-  const eq = (pair ?? '').indexOf('=');
-  if (eq <= 0) return null;
-  const name = pair!.slice(0, eq).trim();
-  const value = pair!.slice(eq + 1).trim();
-  let domain = u.hostname;
-  let path = u.pathname.replace(/\/[^/]*$/, '/') || '/';
-  let expires: number | undefined;
-  let maxAge: number | undefined;
-  let secure = false;
-  let httpOnly = false;
-  let sameSite: string | undefined;
-  for (const a of attrs) {
-    const i = a.indexOf('=');
-    const k = (i < 0 ? a : a.slice(0, i)).trim().toLowerCase();
-    const v = i < 0 ? '' : a.slice(i + 1).trim();
-    if (k === 'domain' && v) {
-      const d = v.replace(/^\./, '').toLowerCase();
-      const host = u.hostname.toLowerCase();
-      if (host !== d && !host.endsWith(`.${d}`)) return null;
-      domain = `.${d}`;
-    } else if (k === 'path' && v.startsWith('/')) path = v;
-    else if (k === 'expires') {
-      const t = Date.parse(v);
-      if (!Number.isNaN(t)) expires = Math.floor(t / 1000);
-    } else if (k === 'max-age') {
-      const n = Number(v);
-      if (Number.isFinite(n)) maxAge = n;
-    } else if (k === 'secure') secure = true;
-    else if (k === 'httponly') httpOnly = true;
-    else if (k === 'samesite') sameSite = v;
-  }
-  const out: WireCookie = { name, value, domain, path, secure, http_only: httpOnly };
-  if (maxAge !== undefined) out.expires_unix = Math.floor(Date.now() / 1000) + maxAge;
-  else if (expires !== undefined) out.expires_unix = expires;
-  if (sameSite) out.same_site = sameSite;
-  return out;
-}
-
 /** Storage state as Playwright saves it: the jar and each origin's localStorage. */
 export interface StorageState {
   cookies: Cookie[];

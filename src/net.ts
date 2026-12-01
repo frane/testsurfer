@@ -99,8 +99,8 @@ function ignoreGone(e: unknown): void {
   if (!(e instanceof Error && /NOT_FOUND/.test(e.message))) throw e;
 }
 
-/** A vs_net_fetch reply (`res`, `h` and `body` lines) as an APIResponse. */
-function parseFetchReply(lines: string[], requestURL: string): APIResponse {
+/** A vs_net_fetch or vs_request reply (`res`, `h` and `body` lines) as an APIResponse. */
+export function parseFetchReply(lines: string[], requestURL: string): APIResponse {
   let status = 0;
   let statusText = '';
   let url = requestURL;
@@ -114,7 +114,11 @@ function parseFetchReply(lines: string[], requestURL: string): APIResponse {
       statusText = parts.slice(4).join(' ');
     } else if (line.startsWith('h ')) {
       const i = line.indexOf(': ');
-      if (i > 2) headers[line.slice(2, i).toLowerCase()] = line.slice(i + 2);
+      if (i <= 2) continue;
+      const k = line.slice(2, i).toLowerCase();
+      const v = line.slice(i + 2);
+      // Repeated headers join with ", "; set-cookie values with newlines, as Playwright does.
+      headers[k] = headers[k] === undefined ? v : `${headers[k]}${k === 'set-cookie' ? '\n' : ', '}${v}`;
     } else if (line.startsWith('body ')) body = Buffer.from(line.slice(5), 'base64');
   }
   return new APIResponse({ status, statusText, headers, body, url });

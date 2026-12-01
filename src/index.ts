@@ -88,7 +88,7 @@ const ctxOfPage = (p: unknown): { tracing: Tracing | null; pageId?: string; page
     return { tracing: null, page: p };
   }
 };
-const internal = ['runLocatorHandlers', 'engineCall', 'engineRun', 'adoptResult', 'openedId', 'clickAt', 'loadCookieBlob', 'refreshNetwork', 'wsCall', 'recordVideo', 'adoptBlank', 'storeCookies', 'applyStorageState', 'configure'];
+const internal = ['runLocatorHandlers', 'engineCall', 'engineRun', 'adoptResult', 'openedId', 'clickAt', 'loadCookieBlob', 'refreshNetwork', 'wsCall', 'recordVideo', 'adoptBlank', 'applyStorageState', 'configure'];
 instrument(TracedPage.prototype, 'Page', ctxOfPage, internal);
 instrument(TracedLocator.prototype, 'Locator', (l) => ctxOfPage((l as AnyRec)['owner'] ?? (l as AnyRec)['ownerPage']), internal);
 instrument(TracedFrame.prototype, 'Frame', (f) => ctxOfPage((f as AnyRec)['owner']));

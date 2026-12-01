@@ -162,7 +162,15 @@ export class Page {
     baseURL?: string,
   ) {
     this.baseURL = baseURL;
-    this.ownRequest = new APIRequestContext(baseURL);
+    // A page outside a context: its own jar, through the page.
+    this.ownRequest = new APIRequestContext(baseURL, {
+      call: async (args) => {
+        await this.ensureOpen();
+        return (await this.client.call('vs_request', args, { session: this.sessionId, page: this.session.id })).body;
+      },
+      cookies: async () => [],
+      extraHeaders: () => this.extraHeaders,
+    });
     this.client = client;
     this.sessionId = sessionId;
     this.timeouts = { ...timeouts };
