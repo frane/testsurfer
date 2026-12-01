@@ -1,7 +1,7 @@
 //! Page: one web view in a context.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -59,12 +59,26 @@ pub(crate) struct PageInner {
     closed: AtomicBool,
     /// The mouse's position and pressed button (`page.mouse()`).
     pub(crate) pointer: StdMutex<crate::input::PointerState>,
+    /// This page, for registering it with the context's event hub.
+    me: Weak<PageInner>,
+    /// Listeners, waiters, logs, routes and bindings (see `events`).
+    pub(crate) events: StdMutex<crate::events::EventState>,
+    /// The page that opened this one (a popup).
+    pub(crate) opener: StdMutex<Option<Weak<PageInner>>>,
+    /// Document-start scripts of this page (the context's come first).
+    pub(crate) init_scripts: StdMutex<Vec<String>>,
 }
 
 /// One page (a web view). Cheap to clone; every clone is the same page.
 #[derive(Clone)]
 pub struct Page {
     pub(crate) inner: Arc<PageInner>,
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Page({})", self.url())
+    }
 }
 
 impl PageInner {
@@ -92,14 +106,40 @@ impl PageInner {
         Ok(id)
     }
 
-    /// Open a web view at `url`, sized to the page's viewport.
+    /// The context's init scripts, then this page's.
+    fn all_init_scripts(&self) -> Vec<String> {
+        let mut out = self.context.inner.init_scripts.lock().map(|s| s.clone()).unwrap_or_default();
+        out.extend(self.init_scripts.lock().map(|s| s.clone()).unwrap_or_default());
+        out
+    }
+
+    /// Open a web view at `url`, sized to the page's viewport. Init
+    /// scripts must be in place before the first document, so a page
+    /// with any opens blank, installs them, then loads.
     async fn open_view(&self, url: &str) -> Result<String> {
-        let resp = self.wire.call(&Request::new("vs_open").arg(url).flag_value("session", self.session_id.clone())).await?;
+        let scripts = self.all_init_scripts();
+        let first = if scripts.is_empty() { url } else { "about:blank" };
+        let resp = self.wire.call(&Request::new("vs_open").arg(first).flag_value("session", self.session_id.clone())).await?;
         let id = resp.body.first().cloned().ok_or_else(|| Error::new(ErrorKind::Daemon, format!("vs_open returned no page id for {url}")))?;
         self.set_token(&resp.token);
+        self.register(&id);
         self.apply_viewport(&id).await?;
+        for s in &scripts {
+            self.wire.call(&Request::new("vs_init_script").arg(id.clone()).arg(s.clone()).flag_value("session", self.session_id.clone())).await?;
+        }
+        if first != url {
+            let nav = self.wire.call(&Request::new("vs_goto").arg(id.clone()).arg(url).flag_value("session", self.session_id.clone())).await?;
+            self.set_token(&nav.token);
+        }
         self.note_location(url);
         Ok(id)
+    }
+
+    /// Let the context's event hub route this page's events here.
+    fn register(&self, page_id: &str) {
+        if let Some(me) = self.me.upgrade() {
+            self.context.inner.hub.register(page_id, &me);
+        }
     }
 
     async fn apply_viewport(&self, page_id: &str) -> Result<()> {
@@ -128,10 +168,21 @@ impl PageInner {
 
 impl Page {
     pub(crate) fn new(context: BrowserContext) -> Self {
+        Self::make(context, None, "about:blank")
+    }
+
+    /// A page the daemon opened on its own (a popup), already at `url`.
+    pub(crate) fn adopt(context: BrowserContext, page_id: &str, url: &str) -> Self {
+        let page = Self::make(context, Some(page_id.to_string()), url);
+        page.inner.register(page_id);
+        page
+    }
+
+    fn make(context: BrowserContext, page_id: Option<String>, url: &str) -> Self {
         let browser = context.inner.browser.inner.clone();
         let o = &browser.options;
         Self {
-            inner: Arc::new(PageInner {
+            inner: Arc::new_cyclic(|me| PageInner {
                 wire: browser.wire.clone(),
                 session_id: context.inner.session_id.clone(),
                 timeouts: StdMutex::new(o.timeouts),
@@ -141,13 +192,65 @@ impl Page {
                 viewport: StdMutex::new(o.viewport),
                 dpr: o.device_scale_factor,
                 context,
-                page_id: Mutex::new(None),
+                page_id: Mutex::new(page_id),
                 token: StdMutex::new(String::new()),
-                last_href: StdMutex::new("about:blank".into()),
+                last_href: StdMutex::new(url.to_string()),
                 closed: AtomicBool::new(false),
                 pointer: StdMutex::new(crate::input::PointerState::default()),
+                me: me.clone(),
+                events: StdMutex::new(crate::events::EventState::default()),
+                opener: StdMutex::new(None),
+                init_scripts: StdMutex::new(Vec::new()),
             }),
         }
+    }
+
+    /// The page closed itself (`window.close()`).
+    pub(crate) fn mark_closed(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether `e` came from a popup closing itself under the call: the
+    /// daemon no longer knows the page, and its close event arrives
+    /// within a second.
+    pub(crate) async fn closed_by_itself(&self, e: &Error) -> bool {
+        if e.daemon_code() != Some("NOT_FOUND") || !e.message.contains("page=") || self.opener().is_none() {
+            return false;
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !self.is_closed() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        self.is_closed()
+    }
+
+    /// Install `source` as a document-start script, if the page has a web view.
+    pub(crate) async fn install_init_script(&self, source: &str) -> Result<()> {
+        if let Some(id) = self.inner.page_id().await {
+            let req = Request::new("vs_init_script").arg(id).arg(source).flag_value("session", self.inner.session_id.clone());
+            self.inner.wire.call(&req).await?;
+        }
+        Ok(())
+    }
+
+    /// A script the page runs at the start of each later document, before its own scripts.
+    pub async fn add_init_script(&self, source: &str) -> Result<()> {
+        if let Ok(mut s) = self.inner.init_scripts.lock() {
+            s.push(source.to_string());
+        }
+        self.install_init_script(source).await
+    }
+
+    /// The page that opened this one, for a popup.
+    #[must_use]
+    pub fn opener(&self) -> Option<Page> {
+        self.inner.opener.lock().ok()?.as_ref()?.upgrade().map(|inner| Page { inner })
+    }
+
+    /// Whether two handles are the same page.
+    #[must_use]
+    pub fn same(&self, other: &Page) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// The context this page belongs to.
@@ -158,10 +261,7 @@ impl Page {
 
     /// `url` against the base URL, when there is one and it is relative.
     pub(crate) fn resolve_url(&self, url: &str) -> String {
-        match &self.inner.base_url {
-            Some(base) if !url.contains("://") && !url.starts_with("data:") && !url.starts_with("about:") => join_url(base, url),
-            _ => url.to_string(),
-        }
+        resolve_against(self.inner.base_url.as_deref(), url)
     }
 
     /// Navigate to `url` (relative to the base URL when one is set) and
@@ -406,6 +506,14 @@ fn navigation_error(url: &str, e: Error) -> Error {
 pub(crate) async fn read_capture(body: &[String]) -> Result<Vec<u8>> {
     let path = body.first().map(|l| l.trim()).filter(|l| !l.is_empty()).ok_or_else(|| Error::new(ErrorKind::Daemon, "vs_capture returned no path"))?;
     Ok(tokio::fs::read(path).await?)
+}
+
+/// `url` against the base URL, when there is one and `url` is relative.
+pub(crate) fn resolve_against(base: Option<&str>, url: &str) -> String {
+    match base {
+        Some(base) if !url.contains("://") && !url.starts_with("data:") && !url.starts_with("about:") => join_url(base, url),
+        _ => url.to_string(),
+    }
 }
 
 /// `path` against `base`, as a browser resolves a link.

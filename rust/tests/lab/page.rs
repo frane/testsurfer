@@ -84,6 +84,36 @@ async fn evaluate_with_arguments_of_many_types() -> Result<()> {
 }
 
 #[tokio::test]
+async fn expose_function_and_add_init_script() -> Result<()> {
+    let l = lab().await;
+    let page = &l.page;
+    page.expose_function("double", |args| async move { Ok(json!(args[0].as_i64().unwrap_or(0) * 2)) }).await?;
+    page.add_init_script("window.early = 'before page scripts';").await?;
+    page.goto("/page/nav-b.html").await?;
+    let early: String = page.evaluate("window.early", Value::Null).await?;
+    assert_eq!(early, "before page scripts");
+    let doubled: i64 = page.evaluate("window.double(21)", Value::Null).await?;
+    assert_eq!(doubled, 42);
+    l.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dialogs_confirm_and_prompt() -> Result<()> {
+    let l = lab().await;
+    let page = &l.page;
+    page.goto("/page/dialogs.html").await?;
+    page.once_dialog(|d| async move { d.accept(None).await });
+    page.get_by_role("button", ByRole::default().name("Confirm")).click().await?;
+    expect(&page.locator("#o")).to_have_text("yes").await?;
+    page.once_dialog(|d| async move { d.accept(Some("Ada")).await });
+    page.get_by_role("button", ByRole::default().name("Prompt")).click().await?;
+    expect(&page.locator("#o")).to_have_text("Ada").await?;
+    l.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn evaluate_handle_and_js_handle() -> Result<()> {
     let l = lab().await;
     let page = &l.page;

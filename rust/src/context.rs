@@ -1,13 +1,19 @@
 //! BrowserContext: a session with its own cookie and storage jar.
 
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use serde_json::Value;
 use tokio::sync::Mutex;
 use vs_protocol::Request;
 
 use crate::browser::Browser;
 use crate::error::{Error, Result};
+use crate::events::{self, BoxFuture, Event, Hub};
+use crate::net::{Route, UrlMatcher};
 use crate::page::Page;
+use crate::query::TextMatch;
 
 /// How to open a context.
 #[derive(Debug, Clone)]
@@ -16,7 +22,7 @@ pub struct ContextOptions {
     /// (default). `false` shares the engine's persistent jar.
     pub isolated: bool,
     /// Every request goes through vibesurfer's proxy, which routes,
-    /// network events and HAR need (default; isolated contexts only).
+    /// network and page events need (default; isolated contexts only).
     pub intercept: bool,
     /// Accept invalid TLS certificates.
     pub ignore_https_errors: bool,
@@ -33,7 +39,13 @@ pub(crate) struct ContextInner {
     pub session_id: String,
     /// Opened for this context, so closing it closes the session.
     own: bool,
+    /// Events and routes work (an intercepting session with page events).
+    pub(crate) events: bool,
     pages: Mutex<Vec<Page>>,
+    pub(crate) hub: Hub,
+    pub(crate) closed: AtomicBool,
+    /// Document-start scripts every page of the context gets.
+    pub(crate) init_scripts: std::sync::Mutex<Vec<String>>,
 }
 
 /// A set of pages sharing cookies and storage. Cheap to clone.
@@ -50,25 +62,64 @@ impl BrowserContext {
             req = req.flag("isolated");
         }
         if intercept {
-            // Popups then open as their own pages, reported on the event stream.
-            req = req.flag("intercept").flag("popups");
+            // Popups open as their own pages, and page events reach the
+            // same stream as the network's.
+            req = req.flag("intercept").flag("popups").flag("events");
             if options.ignore_https_errors {
                 req = req.flag("ignore-https-errors");
             }
         }
         let resp = browser.inner.wire.call(&req).await?;
         let session_id = resp.body.first().cloned().ok_or_else(|| Error::connection("vs_session_open returned no session id"))?;
-        Ok(Self { inner: Arc::new(ContextInner { browser, session_id, own: true, pages: Mutex::new(Vec::new()) }) })
+        let ctx = Self::make(browser, session_id, true, intercept);
+        if intercept {
+            events::start(&ctx);
+        }
+        Ok(ctx)
+    }
+
+    fn make(browser: Browser, session_id: String, own: bool, events: bool) -> Self {
+        Self {
+            inner: Arc::new(ContextInner {
+                browser,
+                session_id,
+                own,
+                events,
+                pages: Mutex::new(Vec::new()),
+                hub: Hub::default(),
+                closed: AtomicBool::new(false),
+                init_scripts: std::sync::Mutex::new(Vec::new()),
+            }),
+        }
     }
 
     /// The browser's own session as a context.
     pub(crate) fn shared(browser: Browser) -> Self {
         let session_id = browser.inner.session_id.clone();
-        Self { inner: Arc::new(ContextInner { browser, session_id, own: false, pages: Mutex::new(Vec::new()) }) }
+        Self::make(browser, session_id, false, false)
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    fn need_events(&self, what: &str) -> Result<()> {
+        if self.inner.events {
+            Ok(())
+        } else {
+            Err(Error::usage(format!("{what} needs an intercepting context (ContextOptions::default())")))
+        }
+    }
+
+    /// Keep a page the context did not open itself (a popup).
+    pub(crate) fn remember(&self, page: &Page) {
+        if let Ok(mut pages) = self.inner.pages.try_lock() {
+            pages.push(page.clone());
+        } else {
+            let ctx = self.clone();
+            let page = page.clone();
+            tokio::spawn(async move { ctx.inner.pages.lock().await.push(page) });
+        }
     }
 
     /// The browser this context belongs to.
@@ -84,21 +135,83 @@ impl BrowserContext {
         Ok(page)
     }
 
-    /// The pages open in this context.
+    /// The pages open in this context, popups included.
     pub async fn pages(&self) -> Vec<Page> {
         let mut pages = self.inner.pages.lock().await;
-        let mut open = Vec::with_capacity(pages.len());
-        for p in pages.iter() {
-            if !p.is_closed() {
-                open.push(p.clone());
+        pages.retain(|p| !p.is_closed());
+        pages.clone()
+    }
+
+    /// A script every page of the context runs at the start of each document, before the page's own.
+    pub async fn add_init_script(&self, source: &str) -> Result<()> {
+        if let Ok(mut s) = self.inner.init_scripts.lock() {
+            s.push(source.to_string());
+        }
+        for p in self.pages().await {
+            p.install_init_script(source).await?;
+        }
+        Ok(())
+    }
+
+    /// Make `name(...args)` in every page call `f` here, as Playwright's `exposeFunction`.
+    pub async fn expose_function<F, Fut>(&self, name: &str, f: F) -> Result<()>
+    where
+        F: Fn(Vec<Value>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        self.need_events("context.exposeFunction")?;
+        events::add_binding(&self.inner.hub.state, name, Arc::new(move |args| Box::pin(f(args)) as BoxFuture<Result<Value>>))?;
+        let script = events::binding_script(name);
+        self.add_init_script(&script).await?;
+        for p in self.pages().await {
+            let _: Value = p.evaluate(&format!("({script}, 0)"), Value::Null).await.unwrap_or(Value::Null);
+        }
+        Ok(())
+    }
+
+    /// Answer every request of the context's pages whose URL matches with `handler`.
+    pub async fn route<F, Fut>(&self, url: impl Into<TextMatch>, handler: F) -> Result<()>
+    where
+        F: Fn(Route) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.need_events("context.route")?;
+        let base = self.inner.browser.inner.options.base_url.clone();
+        let matcher = UrlMatcher::new(&url.into(), |s| crate::page::resolve_against(base.as_deref(), s))?;
+        events::add_route(&self.inner.hub.state, matcher, Arc::new(move |r| Box::pin(handler(r))), None);
+        self.inner.hub.sync_routing(&self.inner.browser.inner.wire, &self.inner.session_id).await
+    }
+
+    /// Remove every route of the context.
+    pub async fn unroute_all(&self) -> Result<()> {
+        events::clear_routes(&self.inner.hub.state);
+        self.inner.hub.sync_routing(&self.inner.browser.inner.wire, &self.inner.session_id).await
+    }
+
+    /// Run `f` for every event of the context's pages. Returns an id for `remove_listener`.
+    pub fn on(&self, f: impl Fn(&Event) + Send + Sync + 'static) -> u64 {
+        events::add_listener(&self.inner.hub.state, Arc::new(f))
+    }
+
+    pub fn remove_listener(&self, id: u64) {
+        events::remove_listener(&self.inner.hub.state, id);
+    }
+
+    /// The next page opened in the context. Call before the action that opens it.
+    pub fn wait_for_page(&self) -> impl Future<Output = Result<Page>> + Send + 'static {
+        let rx = events::waiter(&self.inner.hub.state, |e| matches!(e, Event::Page(_)));
+        let timeout = self.inner.browser.inner.options.timeouts.action;
+        async move {
+            match events::wait(rx, timeout, "browserContext.waitForEvent").await? {
+                Event::Page(p) => Ok(p),
+                _ => Err(Error::usage("unexpected event")),
             }
         }
-        pages.retain(|p| !p.is_closed());
-        open
     }
 
     /// Close every page, and the context's session with its cookies and storage.
     pub async fn close(&self) -> Result<()> {
+        self.inner.closed.store(true, Ordering::SeqCst);
         let pages: Vec<Page> = std::mem::take(&mut *self.inner.pages.lock().await);
         for p in pages {
             let _ = p.close().await;
@@ -110,3 +223,4 @@ impl BrowserContext {
         Ok(())
     }
 }
+

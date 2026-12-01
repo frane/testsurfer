@@ -296,8 +296,12 @@ impl Locator {
             click["modifiers"] = json!(mods.join(","));
         }
         let req = self.request("clickPoint", point)?;
-        let r = self.page.locate_waiting(&req, budget, None, Some(click)).await?;
-        self.settled("locator.click", budget, r).map(|_| ())
+        match self.page.locate_waiting(&req, budget, None, Some(click)).await {
+            Ok(r) => self.settled("locator.click", budget, r).map(|_| ()),
+            // A popup's own Close button: the click closed the page under it.
+            Err(e) if self.page.closed_by_itself(&e).await => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn dblclick(&self) -> Result<()> {

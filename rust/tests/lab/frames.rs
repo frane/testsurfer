@@ -69,6 +69,56 @@ async fn a_cross_origin_iframe() -> Result<()> {
     Ok(())
 }
 
+// --- popups --------------------------------------------------------------
+
+#[tokio::test]
+async fn window_open_gives_a_popup_with_an_opener() -> Result<()> {
+    let l = lab().await;
+    let page = &l.page;
+    page.goto("/popups/opener.html").await?;
+    let popup = page.wait_for_popup();
+    page.get_by_role("button", ByRole::default().name("Open window")).click().await?;
+    let popup = popup.await?;
+    popup.wait_for_load_state().await?;
+    expect(&popup.get_by_role("heading", ByRole::default())).to_have_text("Child window").await?;
+    expect(&popup.locator("#o")).to_have_text("has opener").await?;
+    assert!(popup.opener().is_some_and(|o| o.same(page)), "the opener is the page");
+    l.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn target_blank_opens_a_new_page_in_the_context() -> Result<()> {
+    let l = lab().await;
+    let page = &l.page;
+    page.goto("/popups/opener.html").await?;
+    let child = l.context.wait_for_page();
+    page.get_by_role("link", ByRole::default().name("New tab link")).click().await?;
+    let child = child.await?;
+    child.wait_for_load_state().await?;
+    testsurfer::expect_page(&child).to_have_url(testsurfer::re("child\\.html$")).await?;
+    testsurfer::expect_page(page).to_have_url(testsurfer::re("opener\\.html$")).await?;
+    l.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_popup_that_closes_itself() -> Result<()> {
+    let l = lab().await;
+    let page = &l.page;
+    page.goto("/popups/opener.html").await?;
+    let popup = page.wait_for_popup();
+    page.get_by_role("button", ByRole::default().name("Open window")).click().await?;
+    let popup = popup.await?;
+    popup.wait_for_load_state().await?;
+    let closed = popup.wait_for_close();
+    popup.get_by_role("button", ByRole::default().name("Close me")).click().await?;
+    closed.await?;
+    assert!(popup.is_closed());
+    l.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn slotted_content_and_shadow_buttons() -> Result<()> {
     let l = lab().await;
