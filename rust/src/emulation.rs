@@ -83,6 +83,9 @@ pub(crate) fn initial(o: &ContextOptions) -> Map<String, Value> {
     if o.has_touch || o.is_mobile {
         m.insert("hasTouch".into(), json!(true));
     }
+    if o.is_mobile {
+        m.insert("isMobile".into(), json!(true));
+    }
     if !o.java_script_enabled {
         m.insert("javaScriptEnabled".into(), json!(false));
     }

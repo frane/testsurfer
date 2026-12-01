@@ -125,6 +125,25 @@ async fn extra_http_headers_and_has_touch_from_options() -> Result<()> {
     Ok(())
 }
 
+// --- mobile ---------------------------------------------------------------
+
+#[tokio::test]
+async fn is_mobile_lays_a_page_without_a_viewport_tag_out_980_px_wide() -> Result<()> {
+    let l = lab_with(ContextOptions { is_mobile: true, has_touch: true, ..ContextOptions::default() }).await;
+    let page = &l.page;
+    page.set_viewport_size(390, 664).await?;
+    page.goto("/actions/click.html").await?;
+    let width = |p: testsurfer::Page| async move { p.evaluate::<i64>("window.innerWidth", Value::Null).await };
+    testsurfer::expect_poll(|| width(page.clone())).to_equal(980).await?;
+    page.set_content("<meta name=\"viewport\" content=\"width=device-width\"><button onclick=\"this.textContent='hit'\" style=\"margin-left:300px\">go</button>").await?;
+    testsurfer::expect_poll(|| width(page.clone())).to_equal(390).await?;
+    let button = page.get_by_role("button", testsurfer::ByRole::default());
+    button.click().await?;
+    expect(&button).to_have_text("hit").await?;
+    l.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn browser_version_and_connection() -> Result<()> {
     let l = lab().await;
