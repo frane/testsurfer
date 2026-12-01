@@ -335,7 +335,7 @@ export class PageSession {
    * pre-mutation baseline, otherwise the snapshot is unusable until
    * the next full view.
    */
-  private applyMutationBody(resp: WireResponse): void {
+  private applyMutationBody(resp: Pick<WireResponse, 'body'>): void {
     const first = resp.body[0];
     if (first === undefined) return;
     if (!isDeltaBody(first)) {
@@ -352,10 +352,26 @@ export class PageSession {
       this.fresh = false;
     }
   }
+
+  /**
+   * A click vibesurfer made at a located point (vs_locate with click):
+   * its token, and the tree change of its last click. With more than
+   * one click (a click lost to a re-render and repeated) that change
+   * does not apply to our tree, so it is re-read before the next action.
+   */
+  applyClick(token: string, change: string[], clicks: number): void {
+    this.token = token;
+    if (clicks > 1) {
+      this.synced = false;
+      this.fresh = false;
+      return;
+    }
+    this.applyMutationBody({ body: change });
+  }
 }
 
 /** A Playwright modifier name as vibesurfer's click-at takes it; ControlOrMeta is Meta on macOS. */
-function wireModifier(m: string): string {
+export function wireModifier(m: string): string {
   if (m === 'ControlOrMeta') return process.platform === 'darwin' ? 'meta' : 'ctrl';
   return m === 'Control' ? 'ctrl' : m.toLowerCase();
 }

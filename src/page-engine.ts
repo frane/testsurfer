@@ -54,6 +54,12 @@ export interface LocateReply extends PageState {
   timeout?: boolean;
   /** An assertion's last sample (op expect, k: retry), deserialized. */
   sample?: unknown;
+  /** With a click: how many native clicks it took (a lost click is repeated). */
+  clicks?: number;
+  /** With a click: the page's token after it. */
+  token?: string;
+  /** With a click: the tree change of its last click (delta or full tree lines). */
+  change?: string[];
 }
 
 /** A locator request: the chain, the op, its arguments. */
@@ -146,11 +152,12 @@ export class PageEngine {
    * One locator request (vs_locate). With `wait`, the daemon retries
    * until the element is there and ready, more than one matches, a
    * handler's locator shows up, or `timeout` runs out; 0 waits without
-   * limit. `fn` is a function source the op calls.
+   * limit. `fn` is a function source the op calls. With `click`
+   * (op clickPoint), vibesurfer clicks the point once it is ready.
    */
   async locate(
     req: LocateRequest,
-    opts: { fn?: string | undefined; wait?: boolean; timeout?: number; handlers?: unknown[][] } = {},
+    opts: { fn?: string | undefined; wait?: boolean; timeout?: number; handlers?: unknown[][]; click?: Record<string, unknown> } = {},
   ): Promise<LocateReply> {
     await this.host.ensureOpen();
     const wait = opts.wait ?? false;
@@ -158,7 +165,13 @@ export class PageEngine {
     const deadline = budget > 0 ? Date.now() + budget : Infinity;
     for (;;) {
       const chunk = Math.max(1, Math.min(LOCATE_CHUNK_MS, deadline - Date.now()));
-      const request = { ...req, wait, ...(opts.fn ? { fn: opts.fn } : {}), ...(opts.handlers?.length ? { handlers: opts.handlers } : {}) };
+      const request = {
+        ...req,
+        wait,
+        ...(opts.fn ? { fn: opts.fn } : {}),
+        ...(opts.handlers?.length ? { handlers: opts.handlers } : {}),
+        ...(opts.click ? { click: opts.click } : {}),
+      };
       // A wait, or an op that awaits a promise, blocks its connection;
       // take it off the shared one.
       const resp = await this.host.client.callAside('vs_locate', [this.host.session.id, JSON.stringify(request)], {
@@ -169,6 +182,10 @@ export class PageEngine {
       await this.afterCall(r, true, true, true);
       r.v = deserializeValue(r.v);
       if (r.sample !== undefined) r.sample = deserializeValue(r.sample);
+      if (r.clicks !== undefined) {
+        r.token = resp.token;
+        r.change = resp.body.slice(resp.body.findIndex((l) => l.startsWith('result=')) + 1);
+      }
       // A chunk of a longer wait ran out: wait on.
       if (r.timeout && Date.now() < deadline) continue;
       return r;

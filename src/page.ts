@@ -39,7 +39,7 @@ import { ConsoleMessage } from './console.ts';
 import type { Dialog } from './dialog.ts';
 import { PageEvents, type EventsHost } from './events.ts';
 import { PageHooks, type HooksHost } from './page-hooks.ts';
-import { PageSession, type Button, type SessionHost } from './page-session.ts';
+import { PageSession, wireModifier, type Button, type SessionHost } from './page-session.ts';
 import { PageNavigation, type NavigationHost } from './page-navigation.ts';
 import { PageEngine, type EngineHost, type LocateReply, type LocateRequest } from './page-engine.ts';
 import { PageRecorder } from './page-recording.ts';
@@ -873,18 +873,45 @@ export class Page {
    * (0: no limit). Locator handlers whose locator shows up meanwhile
    * run here, and the wait goes on.
    */
-  async locateWaiting(req: LocateRequest, timeout: number, fn?: string): Promise<LocateReply> {
+  async locateWaiting(req: LocateRequest, timeout: number, fn?: string, click?: Record<string, unknown>): Promise<LocateReply> {
     const deadline = timeout > 0 ? Date.now() + timeout : Infinity;
     for (;;) {
       const armed = this.locatorHandlers.armed();
       const left = deadline === Infinity ? 0 : Math.max(1, deadline - Date.now());
-      const r = await this.engine.locate(req, { fn, wait: true, timeout: left, handlers: armed.map((h) => h.locator.wire()) });
+      const handlers = armed.map((h) => h.locator.wire());
+      const r = await this.engine.locate(req, { fn, wait: true, timeout: left, handlers, ...(click ? { click } : {}) });
+      if (r.clicks !== undefined) this.session.applyClick(r.token ?? '0', r.change ?? [], r.clicks);
       if (r.k !== 'handler') return r;
       const h = armed[r.i ?? -1];
       if (h && !(await this.locatorHandlers.runArmed(h, deadline === Infinity ? Date.now() + this.timeouts.action : deadline))) {
         // The handled overlay stayed: the wait times out as Playwright's does.
         return { k: 'none', timeout: true };
       }
+    }
+  }
+
+  /**
+   * @internal Wait for the click point of `req` (op clickPoint) and
+   * click it with native input in the same call. Resolves with no reply
+   * when the click closed the page (a popup's own Close button).
+   */
+  async locateClick(
+    req: LocateRequest,
+    timeout: number,
+    opts: { button?: string | undefined; count?: number | undefined; modifiers?: string[] | undefined },
+  ): Promise<LocateReply | null> {
+    const click = {
+      mode: this.inputMode,
+      zoom: await this.mobileZoom.ready(),
+      ...(opts.button && opts.button !== 'left' ? { button: opts.button } : {}),
+      ...(opts.count && opts.count > 1 ? { count: Math.min(3, opts.count) } : {}),
+      ...(opts.modifiers?.length ? { modifiers: opts.modifiers.map(wireModifier).join(',') } : {}),
+    };
+    try {
+      return await this.locateWaiting(req, timeout, undefined, click);
+    } catch (e) {
+      if (await this.closedByItself(e)) return null;
+      throw e;
     }
   }
 

@@ -37,6 +37,7 @@ import { renderSnapshot } from './aria.ts';
 import { serializeValue } from './serialize.ts';
 import type { Snapshot } from './tree.ts';
 import type { Page } from './page.ts';
+import type { LocateReply } from './page-engine.ts';
 import { sleep } from './retry.ts';
 
 interface RunResult<T> {
@@ -47,9 +48,6 @@ interface RunResult<T> {
   none?: boolean;
   strict?: string[];
 }
-
-const isRetry = (v: unknown): v is { retry: string } =>
-  typeof v === 'object' && v !== null && 'retry' in v && typeof (v as { retry: unknown }).retry === 'string';
 
 export class Locator {
   private readonly owner: Page;
@@ -284,12 +282,7 @@ export class Locator {
    */
   private async waitOne<T>(apiName: string, op: string, args: unknown, timeout?: number, fn?: string): Promise<T> {
     const budget = timeout ?? this.owner.timeouts.action;
-    const r = await this.owner.locateWaiting({ steps: this.wire(), op, args }, budget, fn);
-    if (r.k === 'strict') throw this.strictError(apiName, r);
-    if (r.k === 'ok') return r.v as T;
-    throw new TimeoutError(
-      `${apiName}: Timeout ${budget}ms exceeded.\nCall log:\n  - waiting for ${this.toString()}` + (r.why ? `\n  - ${r.why}` : ''),
-    );
+    return this.settled<T>(apiName, budget, await this.owner.locateWaiting({ steps: this.wire(), op, args }, budget, fn));
   }
 
   /** One-element op with no waiting: undefined when nothing matches. */
@@ -313,64 +306,36 @@ export class Locator {
    * multi-clicks are dispatched in the page.
    */
   async click(options: ClickOptions = {}): Promise<void> {
-    const pt = await this.waitOne<{ x: number; y: number }>(
-      'locator.click',
-      'clickPoint',
-      { position: options.position, force: options.force },
-      options.timeout,
-    );
-    if (options.trial) return;
-    if (options.delay) await sleep(options.delay);
+    const point = { position: options.position, force: options.force };
     const synthetic =
       (options.button && options.button !== 'left') ||
       (options.modifiers && options.modifiers.length > 0) ||
       (options.clickCount ?? 1) > 1;
-    if (synthetic && this.owner.nativeClickOptions) {
-      // Native button, count and modifiers (vibesurfer 0.2.19+): trusted, like any other click.
-      await this.owner.clickAt(pt.x, pt.y, undefined, {
-        count: options.clickCount,
-        button: options.button,
-        modifiers: options.modifiers,
-      });
-      await this.run('settleFocus', {}, { first: true }).catch(() => {});
-    } else if (synthetic) {
-      await this.waitOne('locator.click', 'synthClick', options, options.timeout);
-    } else {
-      let at = pt;
-      for (let attempt = 0; ; attempt++) {
-        await this.owner.clickAt(at.x, at.y);
-        await this.run('settleFocus', {}, { first: true }).catch(() => {});
-        if (attempt === 2 || !(await this.clickWasLost())) break;
-        // The page re-rendered between press and release, so the two
-        // landed on different elements and no click fired: click the
-        // element again while it is there.
-        const again = await this.run<{ x: number; y: number }>(
-          'clickPoint',
-          { position: options.position, force: options.force },
-          { first: true },
-        ).catch(() => null);
-        if (!again || again.none || isRetry(again.v)) break;
-        at = again.v as { x: number; y: number };
-      }
+    if (options.trial || (synthetic && !this.owner.nativeClickOptions)) {
+      await this.waitOne('locator.click', 'clickPoint', point, options.timeout);
+      // Before vibesurfer 0.2.19 other buttons and modifiers are dispatched in the page.
+      if (!options.trial) await this.waitOne('locator.click', 'synthClick', options, options.timeout);
+      return;
     }
+    if (options.delay) await sleep(options.delay);
+    // vibesurfer waits for the element, clicks with native input, lets
+    // focus settle, and clicks again if a re-render swallowed the click.
+    const budget = options.timeout ?? this.owner.timeouts.action;
+    const r = await this.owner.locateClick({ steps: this.wire(), op: 'clickPoint', args: point }, budget, {
+      button: options.button,
+      count: options.clickCount,
+      modifiers: options.modifiers,
+    });
+    if (r) this.settled('locator.click', budget, r);
   }
 
-  /**
-   * Whether the last native click's release reached the page without a
-   * click event. The page can answer before the mouse events arrive
-   * (WebKit sends each once the last is acknowledged), so this waits
-   * for the release first; click follows mouseup in the same dispatch.
-   */
-  private async clickWasLost(): Promise<boolean> {
-    const deadline = Date.now() + 500;
-    for (;;) {
-      const r = await this.run<{ up: boolean; click: boolean }>('clickSeen', {}, { first: true }).catch(() => null);
-      if (!r || r.none || !r.v) return false;
-      if (r.v.click) return false;
-      if (r.v.up) return true;
-      if (Date.now() >= deadline) return false;
-      await sleep(10);
-    }
+  /** The value of a waited-on reply, or the error Playwright gives for it. */
+  private settled<T>(apiName: string, budget: number, r: LocateReply): T {
+    if (r.k === 'strict') throw this.strictError(apiName, r);
+    if (r.k === 'ok') return r.v as T;
+    throw new TimeoutError(
+      `${apiName}: Timeout ${budget}ms exceeded.\nCall log:\n  - waiting for ${this.toString()}` + (r.why ? `\n  - ${r.why}` : ''),
+    );
   }
 
   async dblclick(options: Omit<ClickOptions, 'clickCount'> = {}): Promise<void> {
