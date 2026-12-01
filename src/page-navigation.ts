@@ -36,8 +36,6 @@ export interface NavigationHost {
   /** Document-start scripts every new web view gets before its first document. */
   initScripts(): string[];
   applyViewport(): Promise<void>;
-  /** Re-work out the isMobile zoom for the new document. */
-  updateZoom(): Promise<void>;
   refreshFrames(): Promise<Frame[]>;
   mainFrame(): Frame;
   evaluate<T = unknown>(fn: string, arg?: unknown): Promise<T>;
@@ -137,13 +135,11 @@ export class PageNavigation {
       await this.navigate(data);
       await this.rememberNav(shown, data);
       await this.host.refreshFrames();
-      await this.host.updateZoom().catch(() => {});
       return;
     }
     await this.host.evaluate(`(document.open(), document.write(${JSON.stringify(html)}), document.close(), 'ok')`);
     // Like Playwright, return once the new document (stylesheets, images) has loaded.
     await this.host.waitForFunction("document.readyState === 'complete'", undefined, { timeout: this.host.timeouts.navigation }).catch(() => {});
-    await this.host.updateZoom().catch(() => {});
     await this.host.refreshFrames();
     this.host.session.invalidate();
   }

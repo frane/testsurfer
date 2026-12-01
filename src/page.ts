@@ -18,7 +18,6 @@ import { byAttr, selectorSteps, type ByRoleOptions, type ByTextOptions, type Loc
 import { APIRequestContext } from './request.ts';
 import type { Download } from './download.ts';
 import { DownloadWatcher } from './page-downloads.ts';
-import { MobileZoom } from './page-zoom.ts';
 import { Clock } from './clock.ts';
 import type { WebSocketRoute } from './websocket.ts';
 import type { Worker } from './worker.ts';
@@ -28,7 +27,6 @@ import { Screencast } from './screencast.ts';
 import { selectorSettings } from './selectors.ts';
 import { Frame } from './frame.ts';
 import type { MediaOptions } from './media.ts';
-import { MediaEmulation } from './page-media.ts';
 import { serializeValue } from './serialize.ts';
 import { atDeviceScale, cropToBox, writeOut } from './page-capture.ts';
 import { readFile } from 'node:fs/promises';
@@ -194,7 +192,6 @@ export class Page {
       inputMode: () => this.inputMode,
       navigationTimeout: () => this.timeouts.navigation,
       ensureOpen: () => this.ensureOpen(),
-      zoom: () => this.mobileZoom.ready(),
       closedByItself: (e) => this.closedByItself(e),
     };
   }
@@ -266,7 +263,6 @@ export class Page {
       navInPlace: this.navInPlace,
       initScripts: () => this.initScripts,
       applyViewport: () => this.applyViewport(),
-      updateZoom: () => this.mobileZoom.update(),
       refreshFrames: () => this.refreshFrames(),
       mainFrame: () => this.mainFrame(),
       evaluate: (fn, arg) => this.evaluate(fn, arg),
@@ -458,25 +454,16 @@ export class Page {
 
   /**
    * Emulate media features: matchMedia and the page's @media rules
-   * follow (see src/media.ts). null resets a feature. Applies to this
-   * document and later ones.
+   * follow, done by vibesurfer (`vs_emulate --page`). null resets a
+   * feature. Applies to this document and later ones.
    */
   async emulateMedia(options: MediaOptions = {}): Promise<void> {
-    await this.mediaEmulation.emulate(options);
+    const cfg = Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined));
+    if (Object.keys(cfg).length === 0) return;
+    await this.ensureOpen();
+    const b64 = Buffer.from(JSON.stringify(cfg)).toString('base64');
+    await this.client.call('vs_emulate', [b64], { session: this.sessionId, page: this.session.id });
   }
-
-  private readonly mediaEmulation = new MediaEmulation({
-    hasDocument: () => this.session.pageId !== null,
-    addInitSource: (src) => this.addInitSource(src),
-    rawEval: (expr) => this.rawEval(expr),
-    evaluate: (fn, arg) => this.evaluate(fn, arg),
-    request: () => this.request,
-    onStylesheet: (listener) => {
-      this.on('response', (res: Response) => {
-        if (res.request().resourceType() === 'stylesheet') listener();
-      });
-    },
-  });
 
   /**
    * Add a <script> (from `url`, a file at `path`, or `content`) and
@@ -721,23 +708,6 @@ export class Page {
     return this.hooks.workers();
   }
 
-  private readonly mobileZoom = new MobileZoom({
-    hasDocument: () => this.session.pageId !== null,
-    screenWidth: () => this.viewport?.width,
-    evaluate: (fn, arg) => this.evaluate(fn, arg),
-    setZoom: async (zoom) => {
-      await this.client.call('vs_viewport', [this.session.id, 'keep'], { session: this.sessionId, zoom: String(zoom) });
-    },
-    onDomContentLoaded: (listener) => {
-      this.on('domcontentloaded', listener);
-    },
-  });
-
-  /** @internal Honor the viewport meta tag, as a mobile browser does (Playwright's isMobile). */
-  enableMobile(): void {
-    this.mobileZoom.enable();
-  }
-
   /** Fake time for this page (Playwright's page.clock). */
   readonly clock = new Clock({
     evaluate: (script) => this.evaluate(`() => { ${script} }`),
@@ -876,7 +846,6 @@ export class Page {
   ): Promise<LocateReply | null> {
     const click = {
       mode: this.inputMode,
-      zoom: await this.mobileZoom.ready(),
       ...(opts.button && opts.button !== 'left' ? { button: opts.button } : {}),
       ...(opts.count && opts.count > 1 ? { count: Math.min(3, opts.count) } : {}),
       ...(opts.modifiers?.length ? { modifiers: opts.modifiers.map(wireModifier).join(',') } : {}),

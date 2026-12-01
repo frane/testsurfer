@@ -6,6 +6,7 @@
 import { WireClient, type ClientOptions } from './client.ts';
 import { BrowserContext, type ContextOptions } from './context.ts';
 import { Page } from './page.ts';
+import { emulationOptions, hasFixedOptions } from './emulation.ts';
 import { DEFAULT_TIMEOUTS, type ClickVia, type InputMode, type ProtocolOptions, type Timeouts } from './page-options.ts';
 
 /** Parse the vs_status daemon line into negotiated capabilities. */
@@ -155,7 +156,12 @@ export class Browser {
    * (an isolated context only; the shared jar cannot be proxied).
    */
   async newContext(options: { isolated?: boolean; intercept?: boolean } & ContextOptions = {}): Promise<BrowserContext> {
-    const ctx = await this.openContext({ ...options, ...(options.ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}) });
+    const intercept = options.intercept ?? options.isolated !== false;
+    const emulation = emulationOptions(options, intercept);
+    // A spare session has a page already, and some options are only
+    // taken before the first one.
+    const ctx = await this.openContext({ ...options, ...(options.ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}), fresh: hasFixedOptions(emulation) });
+    await ctx.emulate(emulation);
     await ctx.configure(options);
     if (options.storageState) await ctx.applyStorageState(options.storageState);
     return ctx;
@@ -207,7 +213,7 @@ export class Browser {
     throw new Error('browser.stopTracing: Browser tracing is only available in Chromium');
   }
 
-  private async openContext(opts: { isolated?: boolean; intercept?: boolean; ignoreHTTPSErrors?: boolean }): Promise<BrowserContext> {
+  private async openContext(opts: { isolated?: boolean; intercept?: boolean; ignoreHTTPSErrors?: boolean; fresh?: boolean }): Promise<BrowserContext> {
     const options = { ...opts, intercept: opts.intercept ?? opts.isolated !== false };
     // Page events on the session's stream (src/events.ts).
     const flags: Record<string, true> = options.isolated === false ? { events: true } : { isolated: true, events: true };
@@ -224,7 +230,7 @@ export class Browser {
     // Take the spare only when it is ready and matches; never wait for
     // one (parallel tests call this at once). Claim it before any await.
     const key = JSON.stringify(flags);
-    const ready = this.spareReady && this.spareKey === key ? this.spareReady : null;
+    const ready = this.spareReady && this.spareKey === key && !opts.fresh ? this.spareReady : null;
     if (ready) {
       this.spare = null;
       this.spareReady = null;

@@ -7,7 +7,7 @@ import type { Browser, Spare } from './browser.ts';
 import { Clock } from './clock.ts';
 import { fromWire, matches, toWire, type Cookie, type CookieInput, type StorageState, type WireCookie } from './cookies.ts';
 import { Dialog } from './dialog.ts';
-import { geolocationScript, localeScript, onlineScript, timezoneScript, touchScript, userAgentScript, type Geolocation } from './emulation.ts';
+import type { Geolocation } from './emulation.ts';
 import { harRoute, HarRecorder, type RouteFromHarOptions } from './har.ts';
 import type { MediaOptions } from './media.ts';
 import { NetHub, type NetContext, type NetPage } from './net.ts';
@@ -95,9 +95,6 @@ export class BrowserContext {
     addInitScript: (script) => this.addInitScript(script),
   });
 
-  private isMobile = false;
-  private media: MediaOptions = {};
-  private geo: Geolocation | null = null;
   private granted = new Set<string>();
   private offlineNow = false;
   private credentials: ContextOptions['httpCredentials'] | null = null;
@@ -107,35 +104,33 @@ export class BrowserContext {
   private closedFlag = false;
   private readonly timeoutDefaults: { action?: number; navigation?: number } = {};
 
-  /** @internal Apply newContext() options. */
+  /**
+   * @internal Context emulation in the daemon (`vs_emulate`): the page
+   * side at the start of every document, the request side in the proxy.
+   */
+  async emulate(cfg: Record<string, unknown>, page?: string): Promise<void> {
+    if (Object.keys(cfg).length === 0) return;
+    const b64 = Buffer.from(JSON.stringify(cfg)).toString('base64');
+    await this.owner.rawCall('vs_emulate', [b64], page ? { session: this.sessionId, page } : { session: this.sessionId });
+  }
+
+  /**
+   * @internal Apply newContext() options; Browser.newContext sent the
+   * vs_emulate part already. Without the proxy, the request side the
+   * daemon cannot do (credentials, scripts off, CSP, failing requests
+   * offline) is a context route here.
+   */
   async configure(o: ContextOptions): Promise<void> {
-    const headers: Record<string, string> = { ...(o.extraHTTPHeaders ?? {}) };
-    if (o.userAgent) {
-      headers['user-agent'] = o.userAgent;
-      await this.addInitScript(userAgentScript(o.userAgent));
-    }
-    if (o.locale) {
-      headers['accept-language'] = o.locale;
-      await this.addInitScript(localeScript(o.locale));
-    }
-    if (o.timezoneId) await this.addInitScript(timezoneScript(o.timezoneId));
-    if (o.hasTouch || o.isMobile) await this.addInitScript(touchScript());
-    if (o.isMobile) this.isMobile = true;
+    for (const p of o.permissions ?? []) this.granted.add(p);
     if (o.serviceWorkers === 'block') {
       await this.addInitScript(`(() => { if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.reject(new DOMException('Service workers are blocked', 'SecurityError')); })();`);
     }
-    if (Object.keys(headers).length) await this.setExtraHTTPHeaders({ ...this.extraHeaders, ...headers });
-    for (const k of ['colorScheme', 'reducedMotion', 'forcedColors', 'contrast'] as const) {
-      if (o[k] !== undefined) (this.media as Record<string, unknown>)[k] = o[k];
+    if (o.extraHTTPHeaders && Object.keys(o.extraHTTPHeaders).length) await this.setExtraHTTPHeaders({ ...this.extraHeaders, ...o.extraHTTPHeaders });
+    if (!this.intercept) {
+      if (o.offline) await this.setOffline(true);
+      if (o.httpCredentials) await this.setHTTPCredentials(o.httpCredentials);
     }
-    if (o.geolocation || o.permissions) {
-      this.geo = o.geolocation ?? null;
-      for (const p of o.permissions ?? []) this.granted.add(p);
-      await this.addInitScript(geolocationScript(this.geo, [...this.granted]));
-    }
-    if (o.offline) await this.setOffline(true);
-    if (o.httpCredentials) await this.setHTTPCredentials(o.httpCredentials);
-    if (o.javaScriptEnabled === false) {
+    if (o.javaScriptEnabled === false && !this.intercept) {
       this.jsDisabled = true;
       await this.ensureInternalRoute();
     }
@@ -149,7 +144,7 @@ export class BrowserContext {
       this.on('requestfinished', ((req: import('./http.ts').Request) => rec.add(req, req.responseValue ?? null)) as (arg: never) => void);
       this.on('requestfailed', ((req: import('./http.ts').Request) => rec.add(req, null)) as (arg: never) => void);
     }
-    if (o.bypassCSP) {
+    if (o.bypassCSP && !this.intercept) {
       this.cspBypass = true;
       await this.ensureInternalRoute();
     }
@@ -159,9 +154,7 @@ export class BrowserContext {
   private videoDir: { dir: string; size?: { width: number; height: number } } | null = null;
 
   private async preparePage(page: Page): Promise<void> {
-    if (this.isMobile) page.enableMobile();
     if (this.videoDir) await page.recordVideo(this.videoDir.dir, this.videoDir.size);
-    if (Object.keys(this.media).length) await page.emulateMedia(this.media);
     if (this.timeoutDefaults.action !== undefined) page.setDefaultTimeout(this.timeoutDefaults.action);
     if (this.timeoutDefaults.navigation !== undefined) page.setDefaultNavigationTimeout(this.timeoutDefaults.navigation);
   }
@@ -195,38 +188,37 @@ export class BrowserContext {
     });
   }
 
-  /** An init script for later documents that also runs in the documents open now. */
-  private async addLiveScript(script: string): Promise<void> {
-    await this.addInitScript(script);
-    for (const p of this.open) await p.evaluate(`() => { ${script} }`).catch(() => {});
-  }
-
   /** Fail every request (and report navigator.onLine false) while `offline`. */
   async setOffline(offline: boolean): Promise<void> {
+    await this.emulate({ offline });
+    if (this.intercept) return;
     this.offlineNow = offline;
     if (offline) await this.ensureInternalRoute();
-    await this.addLiveScript(onlineScript(offline));
   }
 
   /** The position navigator.geolocation reports; null makes it unavailable. */
   async setGeolocation(geolocation: Geolocation | null): Promise<void> {
-    this.geo = geolocation;
-    await this.addLiveScript(geolocationScript(this.geo, [...this.granted]));
+    await this.emulate({ geolocation: geolocation ? { accuracy: 0, ...geolocation } : null });
   }
 
   /** Grant permissions (`geolocation`, `notifications`, ...) as navigator.permissions reports them. */
   async grantPermissions(permissions: string[], _options: { origin?: string } = {}): Promise<void> {
     for (const p of permissions) this.granted.add(p);
-    await this.addLiveScript(geolocationScript(this.geo, [...this.granted]));
+    await this.emulate({ permissions: [...this.granted] });
   }
 
   async clearPermissions(): Promise<void> {
     this.granted.clear();
-    await this.addLiveScript(geolocationScript(this.geo, []));
+    await this.emulate({ permissions: [] });
   }
 
   /** Credentials for HTTP authentication, sent to `origin` (every origin when unset); null stops sending them. */
   async setHTTPCredentials(credentials: ContextOptions['httpCredentials'] | null): Promise<void> {
+    if (this.intercept) {
+      const c = credentials ? { username: credentials.username, password: credentials.password, origin: credentials.origin ?? null } : null;
+      await this.emulate({ httpCredentials: c });
+      return;
+    }
     this.credentials = credentials ?? null;
     if (credentials) await this.ensureInternalRoute();
   }

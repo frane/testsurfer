@@ -31,8 +31,6 @@ export interface SessionHost {
   navigationTimeout(): number;
   /** Open the page's web view if it has none yet. */
   ensureOpen(): Promise<void>;
-  /** View px per CSS px for input at CSS coordinates (isMobile zoom). */
-  zoom(): Promise<number>;
   /** `e` came from the page closing itself under the call (a popup's Close button). */
   closedByItself(e: unknown): Promise<boolean>;
 }
@@ -177,10 +175,8 @@ export class PageSession {
     opts: { count?: number | undefined; button?: Button | undefined; modifiers?: string[] | undefined } = {},
   ): Promise<void> {
     await this.host.ensureOpen();
-    const z = await this.host.zoom();
-    x *= z;
-    y *= z;
-    const flags: Record<string, string> = { session: this.host.sessionId, token: this.token ?? '0', mode: mode ?? this.host.inputMode() };
+    // CSS px; the daemon scales them by an isMobile page's zoom.
+    const flags: Record<string, string | true> = { session: this.host.sessionId, token: this.token ?? '0', mode: mode ?? this.host.inputMode(), css: true };
     if (opts.button && opts.button !== 'left') flags['button'] = opts.button;
     if (opts.count && opts.count > 1) flags['count'] = String(Math.min(MAX_CLICK_COUNT, opts.count));
     const mods = (opts.modifiers ?? []).map(wireModifier);
@@ -209,13 +205,11 @@ export class PageSession {
   /** A cursor op (move, drag, wheel) at viewport coordinates; `mutates` ops carry the state token. */
   async cursorOp(op: string, coords: number[], mode: InputMode | undefined, mutates: boolean): Promise<void> {
     await this.host.ensureOpen();
-    const z = await this.host.zoom();
-    // A wheel's deltas are CSS px of scrolling, not points on the screen.
-    if (z !== 1) coords = coords.map((c, i) => (op === 'vs_wheel' && i >= 2 ? c : c * z));
-    const flags: Record<string, string> = { session: this.host.sessionId, mode: mode ?? this.host.inputMode() };
+    // CSS px; the daemon scales them by an isMobile page's zoom.
+    const flags: Record<string, string | true> = { session: this.host.sessionId, mode: mode ?? this.host.inputMode(), css: true };
     if (mutates) flags['token'] = this.token ?? '0';
     try {
-      const resp = await this.host.client.call(op, [this.id, ...coords.map((c) => String(Math.round(c)))], flags);
+      const resp = await this.host.client.call(op, [this.id, ...coords.map((c) => String(Math.round(c * 100) / 100))], flags);
       if (resp.token && !/^0+$/.test(resp.token)) this.token = resp.token;
       if (mutates && this.host.actDeltas) this.applyMutationBody(resp);
       else this.fresh = false;
