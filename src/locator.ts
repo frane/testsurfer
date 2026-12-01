@@ -270,7 +270,8 @@ export class Locator {
     return this.owner.engineRun<RunResult<T>>({ steps: this.wire(), op, args, ...opts }, fn);
   }
 
-  private strictError(apiName: string, r: RunResult<unknown>): StrictModeError {
+  /** @internal The strict mode error for a reply that matched more than one element. */
+  strictError(apiName: string, r: { strict?: string[] | undefined; n?: number | undefined }): StrictModeError {
     const list = (r.strict ?? []).map((p, i) => `    ${i + 1}) ${p}`).join('\n');
     return new StrictModeError(
       `${apiName}: Error: strict mode violation: ${this.toString()} resolved to ${r.n} elements:\n${list}\n`,

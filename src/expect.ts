@@ -4,7 +4,6 @@
  * with `.not`. Failure messages follow Playwright's layout.
  */
 
-import { isDeepStrictEqual } from 'node:util';
 import { diffValues, isStructured } from './diff.ts';
 import { matchesTemplate, parseTemplate, renderSnapshot } from './aria.ts';
 import { StrictModeError } from './errors.ts';
@@ -14,7 +13,9 @@ import { Page } from './page.ts';
 import { asymmetric, pollAssertions, ValueAssertions } from './values.ts';
 import { assertScreenshot, type ScreenshotOptions } from './screenshot.ts';
 import { currentTestInfo } from './testinfo.ts';
-import { backoff } from './retry.ts';
+import { backoff, sleep } from './retry.ts';
+import type { LocateReply } from './page-engine.ts';
+import { serializeValue } from './serialize.ts';
 
 export interface ExpectOptions {
   timeout?: number;
@@ -145,6 +146,19 @@ function render(
 }
 
 /**
+ * An error during an assertion as its message prints it: one "Error: ..."
+ * line. A strict mode violation, or an engine error about the element's
+ * type ("Error: ..."), is fatal; others are retried until the timeout.
+ */
+function errorLine(e: unknown): { error: string; fatal: boolean } {
+  const msg = e instanceof Error ? e.message : String(e);
+  const fatal = e instanceof StrictModeError || /^Error: /.test(msg);
+  // "locator.x: Error: ..." and "Error: ..." both print as one "Error: ..." line.
+  const bare = msg.replace(/^[\w.]+: (?=Error: )/, '').replace(/\n+$/, '');
+  return { error: /^Error: /.test(bare) ? bare : `Error: ${bare.replace(/^[\w.]+: /, '')}`, fatal };
+}
+
+/**
  * Poll `sample` until its pass flag differs from `negated`. A strict
  * mode violation, or an engine error about the element's type, fails
  * at once; other errors are retried until the timeout.
@@ -168,12 +182,9 @@ async function poll(
       error = null;
       if (last.pass !== negated && (last.found || last.missingOk)) return;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      const fatal = e instanceof StrictModeError || /^Error: /.test(msg);
-      // "locator.x: Error: ..." and "Error: ..." both print as one "Error: ..." line.
-      const bare = msg.replace(/^[\w.]+: (?=Error: )/, '').replace(/\n+$/, '');
-      error = /^Error: /.test(bare) ? bare : `Error: ${bare.replace(/^[\w.]+: /, '')}`;
-      if (fatal) {
+      const failure = errorLine(e);
+      error = failure.error;
+      if (failure.fatal) {
         const { message, log } = render(subject, locator, spec, negated, timeout, last, error, custom);
         throw new ExpectError(message, spec.name, !negated, log, timeout, frame);
       }
@@ -230,6 +241,30 @@ function arrayOut(expected: (string | RegExp)[], received: string[], negated: bo
 
 const resolvedLog = (n: number) => [`locator resolved to ${n} element${n === 1 ? '' : 's'}`];
 
+/** A string or RegExp in the wire form the engine's text tests read. */
+const wireText = (e: string | RegExp) => (e instanceof RegExp ? { re: [e.source, e.flags] } : { s: e });
+
+/** One reading of the page, as vibesurfer's engine reports it (engine/src/expect.ts). */
+interface EngineSample {
+  pass: boolean;
+  found: boolean;
+  missingOk?: boolean;
+  /** The value read. */
+  r?: unknown;
+  /** Elements matched. */
+  n?: number;
+  /** Preview of the element read. */
+  p?: string;
+}
+
+/** What an engine-polled assertion asks for: a read and a test (engine/src/expect.ts). */
+interface Check {
+  read: { op: string; args?: unknown; many?: boolean };
+  test: Record<string, unknown>;
+  /** Not finding the element passes too (visibility). */
+  missingOk?: boolean;
+}
+
 export class LocatorAssertions {
   private readonly locator: Locator;
   private readonly negated: boolean;
@@ -247,68 +282,106 @@ export class LocatorAssertions {
     return new LocatorAssertions(this.locator, !this.negated, this.defaultTimeout, this.custom);
   }
 
-  private lastPreview: string | undefined;
-
-  /** locator.peek, remembering the element for the call log. */
-  private async peekEl<T>(apiName: string, op: string, args?: unknown): Promise<{ found: boolean; v?: T }> {
-    const r = await this.locator.peek<T>(apiName, op, args);
-    this.lastPreview = r.preview;
-    return r;
-  }
-
   /** When the running assertion gives up; locator handlers wait no longer than this. */
   private deadline = 0;
 
+  /**
+   * A matcher polled here rather than in vibesurfer: the aria snapshot
+   * reads the daemon's accessibility tree, not the DOM.
+   */
   private run(spec: Spec, options: ExpectOptions | undefined, sample: () => Promise<Sample>): Promise<void> {
     const timeout = options?.timeout ?? this.defaultTimeout;
     this.deadline = Date.now() + timeout;
     return poll('locator', this.locator.toString(), spec, this.negated, timeout, this.custom, async () => {
-      this.lastPreview = undefined;
       const page = this.locator.page();
       if (!(await page.runLocatorHandlers(this.deadline))) {
         return { pass: false, found: true, received: '""', log: [...page.handlerLog] };
       }
-      const s = await sample();
-      if (!s.log && this.lastPreview) s.log = [`locator resolved to ${this.lastPreview}`];
-      return s;
+      return sample();
     });
   }
 
-  /** A boolean element state: pass when `read` returns true. */
+  /**
+   * An assertion vibesurfer polls: the engine reads the element with
+   * `c.read`, judges the value with `c.test`, and the wait ends once
+   * the assertion holds (vs_locate). `toSample` turns the last reading
+   * into what the failure message prints.
+   */
+  private async check(spec: Spec, options: ExpectOptions | undefined, c: Check, toSample: (s: EngineSample) => Sample): Promise<void> {
+    const timeout = options?.timeout ?? this.defaultTimeout;
+    const frame = callerFrame();
+    const page = this.locator.page();
+    const deadline = Date.now() + timeout;
+    const fail = (last: Sample | null, error: string | null): never => {
+      const { message, log } = render('locator', this.locator.toString(), spec, this.negated, timeout, last, error, this.custom);
+      throw new ExpectError(message, spec.name, !this.negated, log, timeout, frame);
+    };
+    const request = { steps: this.locator.wire(), op: 'expect', args: { ...c, not: this.negated }, many: true };
+    for (;;) {
+      let r: LocateReply;
+      try {
+        r = await page.locateWaiting(request, Math.max(1, deadline - Date.now()));
+      } catch (e) {
+        const failure = errorLine(e);
+        if (failure.fatal || Date.now() >= deadline) fail(null, failure.error);
+        // Not fatal (a navigation under the call): wait on.
+        await sleep(50);
+        continue;
+      }
+      if (r.k === 'ok') return;
+      if (r.k === 'strict') fail(null, errorLine(this.locator.strictError(`expect.${spec.name}`, r)).error);
+      const s = r.sample as EngineSample | undefined;
+      if (!s) {
+        // A locator handler's overlay stayed up.
+        fail({ pass: false, found: true, received: '""', log: [...page.handlerLog] }, null);
+      } else if (!s.found && !s.missingOk) {
+        fail({ pass: false, found: false }, null);
+      } else {
+        const out = toSample(s);
+        if (!out.log && s.p) out.log = [`locator resolved to ${s.p}`];
+        fail(out, null);
+      }
+    }
+  }
+
+  /** A boolean element state: pass when `op` reads `want`. */
   private state(name: string, yes: string, no: string, op: string, want: boolean, options?: ExpectOptions, args?: unknown): Promise<void> {
     const expected = want ? yes : no;
-    return this.run({ name, arg: optArg(options), expected }, options, async () => {
-      const r = await this.peekEl<boolean>(`expect.${name}`, op, args);
-      if (!r.found) return { pass: false, found: false };
-      return { pass: r.v === want, found: true, received: r.v ? yes : no };
-    });
+    return this.check({ name, arg: optArg(options), expected }, options, { read: { op, args }, test: { t: 'eq', v: want } }, (s) => ({
+      pass: s.pass,
+      found: true,
+      received: s.r ? yes : no,
+    }));
   }
 
   async toBeVisible(options: ExpectOptions & { visible?: boolean } = {}): Promise<void> {
     const want = options.visible ?? true;
-    await this.run({ name: 'toBeVisible', arg: optArg(options), expected: want ? 'visible' : 'hidden' }, options, async () => {
-      const r = await this.peekEl<boolean>('expect.toBeVisible', 'visible');
-      const visible = r.found && r.v === true;
-      return { pass: visible === want, found: r.found, missingOk: !want !== this.negated, received: visible ? 'visible' : 'hidden' };
-    });
+    const visible = (s: EngineSample) => ({ pass: s.pass, found: s.found, received: s.r ? 'visible' : 'hidden' });
+    await this.check(
+      { name: 'toBeVisible', arg: optArg(options), expected: want ? 'visible' : 'hidden' },
+      options,
+      { read: { op: 'visible' }, test: { t: 'eq', v: want }, missingOk: !want !== this.negated },
+      visible,
+    );
   }
 
   async toBeHidden(options: ExpectOptions = {}): Promise<void> {
-    await this.run({ name: 'toBeHidden', arg: '', expected: 'hidden' }, options, async () => {
-      const r = await this.peekEl<boolean>('expect.toBeHidden', 'visible');
-      const visible = r.found && r.v === true;
-      return { pass: !visible, found: r.found, missingOk: !this.negated, received: visible ? 'visible' : 'hidden' };
-    });
+    await this.check(
+      { name: 'toBeHidden', arg: '', expected: 'hidden' },
+      options,
+      { read: { op: 'visible' }, test: { t: 'eq', v: false }, missingOk: !this.negated },
+      (s) => ({ pass: s.pass, found: s.found, received: s.r ? 'visible' : 'hidden' }),
+    );
   }
 
   async toBeAttached(options: ExpectOptions & { attached?: boolean } = {}): Promise<void> {
     const want = options.attached ?? true;
-    await this.run({ name: 'toBeAttached', arg: optArg(options), expected: want ? 'attached' : 'detached' }, options, async () => {
-      const list = await this.locator.many<string[]>('describe');
-      const n = list.length;
-      const log = n === 1 ? [`locator resolved to ${list[0]}`] : undefined;
-      return { pass: n > 0 === want, found: true, received: n > 0 ? 'attached' : 'detached', ...(log ? { log } : {}) };
-    });
+    await this.check(
+      { name: 'toBeAttached', arg: optArg(options), expected: want ? 'attached' : 'detached' },
+      options,
+      { read: { op: 'count', many: true }, test: { t: 'attached', v: want } },
+      (s) => ({ pass: s.pass, found: true, received: (s.n ?? 0) > 0 ? 'attached' : 'detached' }),
+    );
   }
 
   async toBeChecked(options: ExpectOptions & { checked?: boolean; indeterminate?: boolean } = {}): Promise<void> {
@@ -317,12 +390,16 @@ export class LocatorAssertions {
     }
     const want: boolean | 'mixed' = options.indeterminate ? 'mixed' : (options.checked ?? true);
     const word = (v: unknown) => (v === 'mixed' ? 'indeterminate' : v ? 'checked' : 'unchecked');
-    await this.run({ name: 'toBeChecked', arg: optArg(options), expected: word(want) }, options, async () => {
-      const r = await this.peekEl<{ c: boolean; m: boolean }>('expect.toBeChecked', 'checkedMixed');
-      if (!r.found || !r.v) return { pass: false, found: false };
-      const state = want === 'mixed' ? (r.v.m ? 'mixed' : r.v.c) : r.v.c;
-      return { pass: state === want, found: true, received: word(state) };
-    });
+    await this.check(
+      { name: 'toBeChecked', arg: optArg(options), expected: word(want) },
+      options,
+      { read: { op: 'checkedMixed' }, test: { t: 'checked', want } },
+      (s) => {
+        const v = s.r as { c: boolean; m: boolean } | undefined;
+        if (!v) return { pass: false, found: false };
+        return { pass: s.pass, found: true, received: word(want === 'mixed' ? (v.m ? 'mixed' : v.c) : v.c) };
+      },
+    );
   }
 
   async toBeDisabled(options: ExpectOptions = {}): Promise<void> {
@@ -346,13 +423,12 @@ export class LocatorAssertions {
   }
 
   async toBeInViewport(options: ExpectOptions & { ratio?: number } = {}): Promise<void> {
-    await this.run({ name: 'toBeInViewport', arg: optArg(options), expected: 'in viewport' }, options, async () => {
-      const r = await this.peekEl<number>('expect.toBeInViewport', 'inViewport');
-      if (!r.found) return { pass: false, found: false };
-      const ratio = r.v ?? 0;
-      const pass = options.ratio !== undefined ? ratio >= options.ratio && ratio > 0 : ratio > 0;
-      return { pass, found: true, received: `viewport ratio ${ratio}` };
-    });
+    await this.check(
+      { name: 'toBeInViewport', arg: optArg(options), expected: 'in viewport' },
+      options,
+      { read: { op: 'inViewport' }, test: { t: 'ratio', min: options.ratio ?? null } },
+      (s) => ({ pass: s.pass, found: true, received: `viewport ratio ${(s.r as number | undefined) ?? 0}` }),
+    );
   }
 
   /** The element's text equals the string (whitespace-normalized) or matches the RegExp; an array checks each match. */
@@ -366,21 +442,20 @@ export class LocatorAssertions {
   }
 
   private async text(name: string, expected: string | RegExp | (string | RegExp)[], substring: boolean, options: TextOptions): Promise<void> {
-    const op = options.useInnerText ? 'innerText' : 'elText';
+    const ignoreCase = options.ignoreCase ?? null;
     if (Array.isArray(expected)) {
-      await this.run({ name, arg: 'expected', expected: JSON.stringify(expected.map(String)) }, options, async () => {
-        const texts = await this.locator.many<string[]>(op === 'elText' ? 'elTexts' : 'innerTexts');
-        const ok = (t: string, e: string | RegExp) => textMatch(t, e, { substring, ignoreCase: options.ignoreCase });
-        let pass: boolean;
-        if (substring) {
-          let j = 0;
-          for (const t of texts) if (j < expected.length && ok(t, expected[j]!)) j++;
-          pass = j === expected.length;
-        } else {
-          pass = texts.length === expected.length && texts.every((t, i) => ok(t, expected[i]!));
-        }
-        return { pass, found: true, ...arrayOut(expected, texts, this.negated), log: resolvedLog(texts.length) };
-      });
+      await this.check(
+        { name, arg: 'expected', expected: JSON.stringify(expected.map(String)) },
+        options,
+        {
+          read: { op: options.useInnerText ? 'innerTexts' : 'elTexts', many: true },
+          test: { t: 'texts', e: expected.map(wireText), substring, ignoreCase },
+        },
+        (s) => {
+          const texts = (s.r as string[] | undefined) ?? [];
+          return { pass: s.pass, found: true, ...arrayOut(expected, texts, this.negated), log: resolvedLog(texts.length) };
+        },
+      );
       return;
     }
     const labels =
@@ -389,36 +464,35 @@ export class LocatorAssertions {
         : substring
           ? { expectedLabel: 'Expected substring', receivedLabel: 'Received string' }
           : {};
-    await this.run({ name, arg: 'expected', expected: show(expected), ...labels }, options, async () => {
-      const r = await this.peekEl<string>(`expect.${name}`, op);
-      if (!r.found) return { pass: false, found: false };
-      const t = r.v ?? '';
-      return {
-        pass: textMatch(t, expected, { substring, ignoreCase: options.ignoreCase }),
-        found: true,
-        received: show(expected instanceof RegExp ? t : normalize(t)),
-      };
-    });
+    await this.check(
+      { name, arg: 'expected', expected: show(expected), ...labels },
+      options,
+      { read: { op: options.useInnerText ? 'innerText' : 'elText' }, test: { t: 'text', e: wireText(expected), substring, ignoreCase } },
+      (s) => {
+        const t = (s.r as string | undefined) ?? '';
+        return { pass: s.pass, found: true, received: show(expected instanceof RegExp ? t : normalize(t)) };
+      },
+    );
   }
 
   /** The field's current value equals the string (exactly) or matches the RegExp. */
   async toHaveValue(expected: string | RegExp, options: ExpectOptions = {}): Promise<void> {
-    await this.run({ name: 'toHaveValue', arg: 'expected', expected: show(expected) }, options, async () => {
-      const r = await this.peekEl<string>('expect.toHaveValue', 'value');
-      if (!r.found) return { pass: false, found: false };
-      return { pass: textMatch(r.v ?? '', expected, { normalize: false }), found: true, received: show(r.v) };
-    });
+    await this.check(
+      { name: 'toHaveValue', arg: 'expected', expected: show(expected) },
+      options,
+      { read: { op: 'value' }, test: { t: 'text', e: wireText(expected), normalize: false } },
+      (s) => ({ pass: s.pass, found: true, received: show(s.r) }),
+    );
   }
 
   /** A multi-select's selected values. */
   async toHaveValues(expected: (string | RegExp)[], options: ExpectOptions = {}): Promise<void> {
-    await this.run({ name: 'toHaveValues', arg: 'expected', expected: JSON.stringify(expected.map(String)) }, options, async () => {
-      const r = await this.peekEl<string[]>('expect.toHaveValues', 'values');
-      if (!r.found) return { pass: false, found: false };
-      const v = r.v ?? [];
-      const pass = v.length === expected.length && v.every((x, i) => textMatch(x, expected[i]!, { normalize: false }));
-      return { pass, found: true, ...arrayOut(expected, v, this.negated) };
-    });
+    await this.check(
+      { name: 'toHaveValues', arg: 'expected', expected: JSON.stringify(expected.map(String)) },
+      options,
+      { read: { op: 'values' }, test: { t: 'texts', e: expected.map(wireText), normalize: false } },
+      (s) => ({ pass: s.pass, found: true, ...arrayOut(expected, (s.r as string[] | undefined) ?? [], this.negated) }),
+    );
   }
 
   /** The attribute is present, and with `value`, equals it (or matches the RegExp). */
@@ -437,36 +511,44 @@ export class LocatorAssertions {
             expected: show(want),
             ...(want instanceof RegExp ? { expectedLabel: 'Expected pattern', receivedLabel: 'Received string' } : {}),
           };
-    await this.run(spec, options, async () => {
-      const r = await this.peekEl<string | null>('expect.toHaveAttribute', 'attr', { name });
-      if (!r.found) return { pass: false, found: false };
-      const v = r.v ?? null;
-      if (want === undefined) return { pass: v !== null, found: true, received: v !== null ? 'have attribute' : 'not have attribute' };
+    const test = { t: 'attr', ...(want === undefined ? {} : { e: wireText(want) }), normalize: false, ignoreCase: options.ignoreCase ?? null };
+    await this.check(spec, options, { read: { op: 'attr', args: { name } }, test }, (s) => {
+      const v = (s.r as string | null | undefined) ?? null;
+      if (want === undefined) return { pass: s.pass, found: true, received: v !== null ? 'have attribute' : 'not have attribute' };
       // null and "" print alike, so say that instead of a confusing "null".
       if (v === null) {
-        if (want instanceof RegExp) return { pass: false, found: true, received: '""' };
-        return { pass: false, found: true, received: want === '' ? 'serializes to the same string' : 'null' };
+        if (want instanceof RegExp) return { pass: s.pass, found: true, received: '""' };
+        return { pass: s.pass, found: true, received: want === '' ? 'serializes to the same string' : 'null' };
       }
-      return { pass: textMatch(v, want, { normalize: false, ignoreCase: options.ignoreCase }), found: true, received: show(v) };
+      return { pass: s.pass, found: true, received: show(v) };
     });
   }
 
   /** The class attribute equals the string (whitespace-normalized) or matches the RegExp; an array checks each match. */
   async toHaveClass(expected: string | RegExp | (string | RegExp)[], options: ExpectOptions = {}): Promise<void> {
     if (Array.isArray(expected)) {
-      await this.run({ name: 'toHaveClass', arg: 'expected', expected: JSON.stringify(expected.map(String)) }, options, async () => {
-        const list = await this.locator.evaluateAll((els: { getAttribute(n: string): string | null }[]) => els.map((e) => e.getAttribute('class') ?? ''));
-        const pass = list.length === expected.length && list.every((c, i) => textMatch(c, expected[i]!, {}));
-        return { pass, found: true, ...arrayOut(expected, list, this.negated), log: resolvedLog(list.length) };
-      });
+      await this.check(
+        { name: 'toHaveClass', arg: 'expected', expected: JSON.stringify(expected.map(String)) },
+        options,
+        { read: { op: 'attrs', args: { name: 'class' }, many: true }, test: { t: 'texts', e: expected.map(wireText) } },
+        (s) => {
+          const list = (s.r as string[] | undefined) ?? [];
+          return { pass: s.pass, found: true, ...arrayOut(expected, list, this.negated), log: resolvedLog(list.length) };
+        },
+      );
       return;
     }
-    await this.run({ name: 'toHaveClass', arg: 'expected', expected: show(expected), ...(expected instanceof RegExp ? { expectedLabel: 'Expected pattern', receivedLabel: 'Received string' } : {}) }, options, async () => {
-      const r = await this.peekEl<string | null>('expect.toHaveClass', 'attr', { name: 'class' });
-      if (!r.found) return { pass: false, found: false };
-      const v = r.v ?? '';
-      return { pass: textMatch(v, expected, {}), found: true, received: show(v) };
-    });
+    await this.check(
+      {
+        name: 'toHaveClass',
+        arg: 'expected',
+        expected: show(expected),
+        ...(expected instanceof RegExp ? { expectedLabel: 'Expected pattern', receivedLabel: 'Received string' } : {}),
+      },
+      options,
+      { read: { op: 'attr', args: { name: 'class' } }, test: { t: 'text', e: wireText(expected) } },
+      (s) => ({ pass: s.pass, found: true, received: show((s.r as string | null | undefined) ?? '') }),
+    );
   }
 
   /** Every class in the expected string is present; an array checks each match. */
@@ -479,83 +561,93 @@ export class LocatorAssertions {
   }
 
   private async containClass(expected: string | string[], options: ExpectOptions): Promise<void> {
-    const has = (actual: string, want: string) => {
-      const set = new Set(actual.split(/\s+/).filter(Boolean));
-      return want.split(/\s+/).filter(Boolean).every((c) => set.has(c));
-    };
     if (Array.isArray(expected)) {
-      await this.run({ name: 'toContainClass', arg: 'expected', expected: JSON.stringify(expected) }, options, async () => {
-        const list = await this.locator.evaluateAll((els: { getAttribute(n: string): string | null }[]) => els.map((e) => e.getAttribute('class') ?? ''));
-        const pass = list.length === expected.length && list.every((c, i) => has(c, expected[i]!));
-        return { pass, found: true, ...arrayOut(expected, list, this.negated), log: resolvedLog(list.length) };
-      });
+      await this.check(
+        { name: 'toContainClass', arg: 'expected', expected: JSON.stringify(expected) },
+        options,
+        { read: { op: 'attrs', args: { name: 'class' }, many: true }, test: { t: 'classesEach', e: expected } },
+        (s) => {
+          const list = (s.r as string[] | undefined) ?? [];
+          return { pass: s.pass, found: true, ...arrayOut(expected, list, this.negated), log: resolvedLog(list.length) };
+        },
+      );
       return;
     }
-    await this.run({ name: 'toContainClass', arg: 'expected', expected: show(expected), expectedLabel: 'Expected', receivedLabel: 'Received' }, options, async () => {
-      const r = await this.peekEl<string | null>('expect.toContainClass', 'attr', { name: 'class' });
-      if (!r.found) return { pass: false, found: false };
-      return { pass: has(r.v ?? '', expected), found: true, received: show(r.v ?? '') };
-    });
+    await this.check(
+      { name: 'toContainClass', arg: 'expected', expected: show(expected), expectedLabel: 'Expected', receivedLabel: 'Received' },
+      options,
+      { read: { op: 'attr', args: { name: 'class' } }, test: { t: 'classes', e: expected } },
+      (s) => ({ pass: s.pass, found: true, received: show((s.r as string | null | undefined) ?? '') }),
+    );
   }
 
   async toHaveId(expected: string | RegExp, options: ExpectOptions = {}): Promise<void> {
-    await this.run({ name: 'toHaveId', arg: 'expected', expected: show(expected) }, options, async () => {
-      const r = await this.peekEl<string | null>('expect.toHaveId', 'attr', { name: 'id' });
-      if (!r.found) return { pass: false, found: false };
-      return { pass: textMatch(r.v ?? '', expected, { normalize: false }), found: true, received: show(r.v ?? '') };
-    });
+    await this.check(
+      { name: 'toHaveId', arg: 'expected', expected: show(expected) },
+      options,
+      { read: { op: 'attr', args: { name: 'id' } }, test: { t: 'text', e: wireText(expected), normalize: false } },
+      (s) => ({ pass: s.pass, found: true, received: show((s.r as string | null | undefined) ?? '') }),
+    );
   }
 
   async toHaveCSS(name: string, value: string | RegExp, options: ExpectOptions = {}): Promise<void> {
-    await this.run({ name: 'toHaveCSS', arg: 'expected', expected: show(value) }, options, async () => {
-      const r = await this.peekEl<string>('expect.toHaveCSS', 'css', { name });
-      if (!r.found) return { pass: false, found: false };
-      return { pass: textMatch(r.v ?? '', value, { normalize: false }), found: true, received: show(r.v) };
-    });
+    await this.check(
+      { name: 'toHaveCSS', arg: 'expected', expected: show(value) },
+      options,
+      { read: { op: 'css', args: { name } }, test: { t: 'text', e: wireText(value), normalize: false } },
+      (s) => ({ pass: s.pass, found: true, received: show(s.r) }),
+    );
   }
 
   async toHaveJSProperty(name: string, value: unknown, options: ExpectOptions = {}): Promise<void> {
-    await this.run({ name: 'toHaveJSProperty', arg: 'expected', expected: show(value) }, options, async () => {
-      const r = await this.peekEl<unknown>('expect.toHaveJSProperty', 'prop', { name });
-      if (!r.found) return { pass: false, found: false };
-      const pass = isDeepStrictEqual(r.v, value);
-      // Objects and arrays fail with a line diff, as in Playwright.
-      if (!pass && !this.negated && isStructured(value) && isStructured(r.v)) {
-        return { pass, found: true, diff: diffValues(value, r.v) };
-      }
-      return { pass, found: true, received: show(r.v) };
-    });
+    await this.check(
+      { name: 'toHaveJSProperty', arg: 'expected', expected: show(value) },
+      options,
+      { read: { op: 'prop', args: { name } }, test: { t: 'eq', v: serializeValue(value), ser: true } },
+      (s) => {
+        // Objects and arrays fail with a line diff, as in Playwright.
+        if (!s.pass && !this.negated && isStructured(value) && isStructured(s.r)) {
+          return { pass: s.pass, found: true, diff: diffValues(value, s.r) };
+        }
+        return { pass: s.pass, found: true, received: show(s.r) };
+      },
+    );
   }
 
   async toHaveRole(role: string, options: ExpectOptions = {}): Promise<void> {
-    await this.run({ name: 'toHaveRole', arg: 'expected', expected: show(role) }, options, async () => {
-      const r = await this.peekEl<string>('expect.toHaveRole', 'role');
-      if (!r.found) return { pass: false, found: false };
-      return { pass: r.v === role, found: true, received: show(r.v) };
-    });
+    await this.check(
+      { name: 'toHaveRole', arg: 'expected', expected: show(role) },
+      options,
+      { read: { op: 'role' }, test: { t: 'eq', v: role } },
+      (s) => ({ pass: s.pass, found: true, received: show(s.r) }),
+    );
   }
 
   async toHaveAccessibleName(name: string | RegExp, options: ExpectOptions & { ignoreCase?: boolean } = {}): Promise<void> {
-    await this.run({ name: 'toHaveAccessibleName', arg: 'expected', expected: show(name) }, options, async () => {
-      const r = await this.peekEl<string>('expect.toHaveAccessibleName', 'name');
-      if (!r.found) return { pass: false, found: false };
-      return { pass: textMatch(r.v ?? '', name, { ignoreCase: options.ignoreCase }), found: true, received: show(r.v) };
-    });
+    await this.check(
+      { name: 'toHaveAccessibleName', arg: 'expected', expected: show(name) },
+      options,
+      { read: { op: 'name' }, test: { t: 'text', e: wireText(name), ignoreCase: options.ignoreCase ?? null } },
+      (s) => ({ pass: s.pass, found: true, received: show(s.r) }),
+    );
   }
 
   async toHaveAccessibleDescription(description: string | RegExp, options: ExpectOptions & { ignoreCase?: boolean } = {}): Promise<void> {
-    await this.run({ name: 'toHaveAccessibleDescription', arg: 'expected', expected: show(description) }, options, async () => {
-      const r = await this.peekEl<string>('expect.toHaveAccessibleDescription', 'description');
-      if (!r.found) return { pass: false, found: false };
-      return { pass: textMatch(r.v ?? '', description, { ignoreCase: options.ignoreCase }), found: true, received: show(r.v) };
-    });
+    await this.check(
+      { name: 'toHaveAccessibleDescription', arg: 'expected', expected: show(description) },
+      options,
+      { read: { op: 'description' }, test: { t: 'text', e: wireText(description), ignoreCase: options.ignoreCase ?? null } },
+      (s) => ({ pass: s.pass, found: true, received: show(s.r) }),
+    );
   }
 
   async toHaveCount(count: number, options: ExpectOptions = {}): Promise<void> {
-    await this.run({ name: 'toHaveCount', arg: 'expected', expected: String(count) }, options, async () => {
-      const n = await this.locator.count();
-      return { pass: n === count, found: true, received: String(n), log: resolvedLog(n) };
-    });
+    await this.check(
+      { name: 'toHaveCount', arg: 'expected', expected: String(count) },
+      options,
+      { read: { op: 'count', many: true }, test: { t: 'count', v: count } },
+      (s) => ({ pass: s.pass, found: true, received: String(s.r), log: resolvedLog(Number(s.r)) }),
+    );
   }
 
   /**

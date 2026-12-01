@@ -52,6 +52,8 @@ export interface LocateReply extends PageState {
   i?: number;
   /** The wait ran out; the rest is the last attempt. */
   timeout?: boolean;
+  /** An assertion's last sample (op expect, k: retry), deserialized. */
+  sample?: unknown;
 }
 
 /** A locator request: the chain, the op, its arguments. */
@@ -166,6 +168,7 @@ export class PageEngine {
       const r = this.replyOf<LocateReply>(resp.body, 'vs_locate');
       await this.afterCall(r, true, true, true);
       r.v = deserializeValue(r.v);
+      if (r.sample !== undefined) r.sample = deserializeValue(r.sample);
       // A chunk of a longer wait ran out: wait on.
       if (r.timeout && Date.now() < deadline) continue;
       return r;
