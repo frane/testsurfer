@@ -83,7 +83,7 @@ const ctxOfPage = (p: unknown): { tracing: Tracing | null; pageId?: string; page
   try {
     const page = p as TracedPage;
     const id = page.wireId();
-    return { page, tracing: (page.context() as unknown as { tracing: Tracing }).tracing, ...(id ? { pageId: `page@${id}` } : {}) };
+    return { page, tracing: (page.context() as unknown as { tracing: Tracing }).tracing, ...(id ? { pageId: id } : {}) };
   } catch {
     return { tracing: null, page: p };
   }

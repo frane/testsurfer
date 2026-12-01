@@ -13,6 +13,8 @@ use crate::error::Result;
 pub struct TraceOptions {
     /// A screenshot after each action.
     pub screenshots: bool,
+    /// The DOM before and after each action, for the viewer to replay.
+    pub snapshots: bool,
     pub title: Option<String>,
 }
 
@@ -32,6 +34,9 @@ impl Tracing {
         if options.screenshots {
             req = req.flag("screenshots");
         }
+        if options.snapshots {
+            req = req.flag("snapshots");
+        }
         if let Some(t) = options.title {
             req = req.flag_value("title", t);
         }
@@ -41,6 +46,11 @@ impl Tracing {
     /// Write the trace zip (open it with `npx playwright show-trace`) and stop.
     pub async fn stop(&self, path: impl AsRef<Path>) -> Result<()> {
         self.call(Request::new("vs_trace").arg("stop").arg(path.as_ref().to_string_lossy().into_owned())).await
+    }
+
+    /// Write the trace so far to `path` and go on with a new chunk.
+    pub async fn stop_chunk(&self, path: impl AsRef<Path>) -> Result<()> {
+        self.call(Request::new("vs_trace").arg("chunk").arg(path.as_ref().to_string_lossy().into_owned())).await
     }
 
     /// Nest the calls until `group_end` under `name`.

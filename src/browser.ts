@@ -3,7 +3,7 @@
  * and closes the session on shutdown.
  */
 
-import { WireClient, type ClientOptions } from './client.ts';
+import { PINNED_VIBESURFER, WireClient, type ClientOptions } from './client.ts';
 import { BrowserContext, type ContextOptions } from './context.ts';
 import { Page } from './page.ts';
 import { emulationOptions, hasFixedOptions } from './emulation.ts';
@@ -103,6 +103,12 @@ export class Browser {
   static async launch(options: LaunchOptions = {}): Promise<Browser> {
     const client = await WireClient.connect(options);
     const caps = await negotiate(client);
+    // Events, emulation, API requests, clock, aria, HAR and traces are
+    // the daemon's; they arrived together, with the `trace` flag.
+    if (!caps.flags.has('trace')) {
+      client.close();
+      throw new Error(`testsurfer needs vibesurfer ${PINNED_VIBESURFER} or later; the daemon at ${client.endpoint} is ${caps.version || 'older'}`);
+    }
     // Page events on the session's stream (src/events.ts).
     const flags: Record<string, string | true> = { events: true };
     if (options.policy) flags['policy'] = options.policy;

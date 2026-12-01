@@ -14,7 +14,7 @@ import { NetHub, type NetContext, type NetPage } from './net.ts';
 import { Page } from './page.ts';
 import { APIRequestContext } from './request.ts';
 import type { RouteHandler } from './route.ts';
-import { Tracing, type TracedContext } from './tracing.ts';
+import { Tracing } from './tracing.ts';
 import type { UrlMatcher } from './url.ts';
 
 /** Playwright's browser.newContext() / `use` options that testsurfer applies per context. */
@@ -94,7 +94,9 @@ export class BrowserContext {
   readonly request: APIRequestContext;
 
   /** Traces for Playwright's trace viewer (context.tracing). */
-  readonly tracing: Tracing = new Tracing(this as unknown as TracedContext);
+  readonly tracing: Tracing = new Tracing({
+    call: async (args, flags = {}) => (await this.owner.rawCall('vs_trace', args, { session: this.sessionId, ...flags })).body,
+  });
 
   /** Fake time for every page of the context (Playwright's context.clock). */
   readonly clock = new Clock({
