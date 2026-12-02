@@ -720,6 +720,11 @@ impl PageAssertions {
         self
     }
 
+    /// The page, the time to poll, and whether the assertion is negated.
+    pub(crate) fn parts(&self) -> (&Page, Duration, bool) {
+        (&self.page, self.timeout.unwrap_or_else(|| self.page.inner.timeouts().expect), self.negated)
+    }
+
     /// Poll `expr` (a page expression yielding `[value, pass]`) until it
     /// passes, or fails when negated. The test runs in the page, so a
     /// pattern is a JavaScript regular expression, as everywhere else.

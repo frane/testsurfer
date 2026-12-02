@@ -25,8 +25,8 @@ async fn sign_in() -> testsurfer::Result<()> {
 
 Tests drive a [vibesurfer](https://github.com/frane/vibesurfer) daemon: the `vs` binary that `TESTSURFER_VS` names, else `vs` on the PATH, else the release the crate pins, fetched on first use with its checksum verified.
 
-Locators resolve, wait and assert in that daemon, the same code testsurfer for Node uses, so a test behaves here as it does there and as in Playwright. Contexts, routes, HAR, WebSockets, workers, dialogs, downloads, popups, the clock, emulation, API requests, aria snapshots, traces and videos are covered; the API reference is on [docs.rs](https://docs.rs/testsurfer).
+Locators resolve, wait and assert in that daemon, the same code testsurfer for Node uses, so a test behaves here as it does there and as in Playwright. Contexts, routes, HAR, WebSockets, workers, dialogs, downloads, popups, the clock, emulation, API requests, aria snapshots, screenshot assertions (`to_have_screenshot`, `match_snapshot`; baselines in `tests/snapshots/`), traces and videos are covered; the API reference is on [docs.rs](https://docs.rs/testsurfer).
 
-The crate is tested against a lab of 122 small pages, each with a Playwright test, which runs on Playwright's WebKit and on this crate: [lab/](../lab). Run it with `cargo test --test lab`.
+The crate is tested against a lab of 123 small pages, each with a Playwright test, which runs on Playwright's WebKit and on this crate: [lab/](../lab). Run it with `cargo test --test lab`.
 
 Apache-2.0.

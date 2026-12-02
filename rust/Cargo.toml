@@ -21,6 +21,7 @@ thiserror = "2"
 base64 = "0.22"
 sha2 = "0.10"
 regex = "1"
+png = "0.18"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
