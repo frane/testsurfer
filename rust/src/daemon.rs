@@ -17,7 +17,7 @@ use tokio::process::Command;
 use crate::error::{Error, Result};
 
 /// The vibesurfer release this testsurfer is built and tested against.
-pub const PINNED_VIBESURFER: &str = "0.3.0";
+pub const PINNED_VIBESURFER: &str = "0.3.1";
 
 const REPO: &str = "frane/vibesurfer";
 
