@@ -1,6 +1,8 @@
 # testsurfer for Rust
 
-End-to-end tests for the web with Playwright's locators, actions and web-first assertions, on the web view your OS already ships: WKWebView on macOS, WebKitGTK on Linux, WebView2 on Windows. There is no browser download.
+**Playwright-style end-to-end tests in Rust, with no browser to download.**
+
+Your tests drive the web view the OS already ships (Safari's engine on macOS, WebKitGTK on Linux, WebView2 on Windows) with real native input.
 
 ```toml
 [dev-dependencies]
@@ -23,10 +25,6 @@ async fn sign_in() -> testsurfer::Result<()> {
 }
 ```
 
-Tests drive a [vibesurfer](https://github.com/frane/vibesurfer) daemon: the `vs` binary that `TESTSURFER_VS` names, else `vs` on the PATH, else the release the crate pins, fetched on first use with its checksum verified.
+Locators wait and assertions retry, as in Playwright. A test behaves the same here as in testsurfer for Node.
 
-Locators resolve, wait and assert in that daemon, the same code testsurfer for Node uses, so a test behaves here as it does there and as in Playwright. Contexts, routes, HAR, WebSockets, workers, dialogs, downloads, popups, the clock, emulation, API requests, aria snapshots, screenshot assertions (`to_have_screenshot`, `match_snapshot`; baselines in `tests/snapshots/`), traces and videos are covered; the API reference is on [docs.rs](https://docs.rs/testsurfer).
-
-The crate is tested against a lab of 123 small pages, each with a Playwright test, which runs on Playwright's WebKit and on this crate: [lab/](../lab). Run it with `cargo test --test lab`.
-
-Apache-2.0.
+[How it works and what it covers](https://github.com/frane/testsurfer/blob/main/docs/rust.md) · [API on docs.rs](https://docs.rs/testsurfer) · Apache-2.0
