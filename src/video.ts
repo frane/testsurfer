@@ -13,11 +13,22 @@ export class Video {
   private readonly dir: string;
   private file: Promise<string>;
   private settle!: (p: string) => void;
+  private reject!: (e: Error) => void;
 
   /** @internal */
   constructor(dir: string) {
     this.dir = dir;
-    this.file = new Promise((r) => (this.settle = r));
+    this.file = new Promise((resolve, reject) => {
+      this.settle = resolve;
+      this.reject = reject;
+    });
+    // Nobody may ask for the path; a failure is then not unhandled.
+    this.file.catch(() => {});
+  }
+
+  /** @internal The recording could not be stopped or saved. */
+  fail(e: Error): void {
+    this.reject(e);
   }
 
   /** Where the video is, once the page has closed. */

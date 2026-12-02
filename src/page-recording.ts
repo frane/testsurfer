@@ -55,11 +55,26 @@ export class PageRecorder {
     await this.start(size?.width);
   }
 
-  /** The page is closing: stop its video recording and hand the file to the Video. */
+  /**
+   * The page is closing: stop its video recording and hand the file to
+   * the Video. A recording that cannot be stopped fails `video.path()`
+   * with the reason instead of leaving it waiting forever.
+   */
   async finishVideo(): Promise<void> {
+    const video = this.videoValue;
+    if (!video) return;
     const pageId = this.host.session.pageId;
-    if (!this.videoValue || !pageId) return;
-    const path = await this.stop(pageId);
-    if (path) await this.videoValue.finish(path).catch(() => {});
+    if (!pageId) {
+      video.fail(new Error('video: the page closed before its recording could be stopped'));
+      return;
+    }
+    try {
+      const r = await this.host.client.call('vs_record', ['stop', pageId], { session: this.host.sessionId });
+      const line = r.body.find((l) => l.startsWith('path\t'));
+      if (!line) throw new Error(`video: vs_record stop gave no file (${r.body.join(' ').slice(0, 200)})`);
+      await video.finish(line.slice(5));
+    } catch (e) {
+      video.fail(e instanceof Error ? e : new Error(String(e)));
+    }
   }
 }
