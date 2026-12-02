@@ -65,6 +65,21 @@ async fn locator_normalize_and_locator_drop() -> Result<()> {
 }
 
 #[tokio::test]
+async fn page_eval_reads_the_first_match_page_eval_all_of_them() -> Result<()> {
+    let l = lab().await;
+    let page = &l.page;
+    page.set_content("<ul><li>a</li><li>b</li><li>c</li></ul>").await?;
+    let first: String = page.eval_on_selector("li", "(e) => e.textContent", ()).await?;
+    assert_eq!(first, "a");
+    let all: String = page.eval_on_selector_all("li", "(es) => es.map((e) => e.textContent).join('')", ()).await?;
+    assert_eq!(all, "abc");
+    let err = page.eval_on_selector::<String>("p", "(e) => e.textContent", ()).await.expect_err("no <p>");
+    assert!(err.message.contains("page.$eval: Failed to find element matching selector \"p\""), "{err:?}");
+    l.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn chromium_only_apis_fail_as_on_playwright_webkit() -> Result<()> {
     let l = lab().await;
     let err = l.page.pdf().await.expect_err("pdf needs Chromium");

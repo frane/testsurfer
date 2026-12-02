@@ -938,7 +938,7 @@ export class Page {
       { steps: this.locator(selector).wire(), op: 'eval', args: { arg: serializeValue(arg) }, first: true },
       fn.toString(),
     );
-    if (r.none) throw new Error(`page.$eval: Error: failed to find element matching selector "${selector}"`);
+    if (r.none) throw new Error(`page.$eval: Failed to find element matching selector "${selector}"`);
     return r.v as R;
   }
 

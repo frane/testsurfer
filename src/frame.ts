@@ -152,7 +152,7 @@ export class Frame {
 
   async $eval<R, A = unknown>(selector: string, fn: string | ((el: any, arg: A) => R | Promise<R>), arg?: A): Promise<R> {
     const h = await this.$(selector);
-    if (!h) throw new Error(`frame.$eval: Error: failed to find element matching selector "${selector}"`);
+    if (!h) throw new Error(`frame.$eval: Failed to find element matching selector "${selector}"`);
     return h.evaluate(fn, arg);
   }
 

@@ -544,6 +544,26 @@ impl Locator {
 }
 
 impl Page {
+    /// Call `function(element, arg)` on the first element matching
+    /// `selector`, without waiting and without strict mode (Playwright's
+    /// `page.$eval`); an error when nothing matches.
+    pub async fn eval_on_selector<T: DeserializeOwned>(&self, selector: &str, function: &str, arg: impl Serialize) -> Result<T> {
+        let arg = serde_json::to_value(arg).map_err(|e| Error::usage(format!("page.$eval: argument is not serializable: {e}")))?;
+        let mut req = self.locator(selector).request("eval", json!({ "arg": encode(&arg) }))?;
+        req.first = true;
+        let r = self.inner.locate(&req, &LocateOptions { func: Some(function.to_string()), ..LocateOptions::default() }).await?;
+        if r.k.as_deref() == Some("none") {
+            return Err(Error::usage(format!("page.$eval: Failed to find element matching selector \"{selector}\"")));
+        }
+        serde_json::from_value(r.v).map_err(|e| Error::usage(format!("page.$eval: the result does not fit the type asked for: {e}")))
+    }
+
+    /// Call `function(elements, arg)` with every element matching
+    /// `selector` (Playwright's `page.$$eval`).
+    pub async fn eval_on_selector_all<T: DeserializeOwned>(&self, selector: &str, function: &str, arg: impl Serialize) -> Result<T> {
+        self.locator(selector).evaluate_all(function, arg).await
+    }
+
     /// A locator request the daemon waits on until the element is ready,
     /// more than one matches, or `timeout` runs out.
     pub(crate) async fn locate_waiting(&self, req: &LocateRequest, timeout: Duration, func: Option<String>, click: Option<Value>) -> Result<LocateReply> {

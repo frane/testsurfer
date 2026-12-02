@@ -41,6 +41,13 @@ test('locator.normalize and locator.drop', async ({ page }) => {
   await expect(page.locator('#out')).toHaveText('n.txt:hey|plain');
 });
 
+test('page.$eval reads the first match, page.$$eval all of them', async ({ page }) => {
+  await page.setContent('<ul><li>a</li><li>b</li><li>c</li></ul>');
+  expect(await page.$eval('li', (e) => e.textContent)).toBe('a');
+  expect(await page.$$eval('li', (es) => es.map((e) => e.textContent).join(''))).toBe('abc');
+  await expect(page.$eval('p', (e) => e.textContent)).rejects.toThrow('page.$eval: Failed to find element matching selector "p"');
+});
+
 test('chromium-only APIs throw as on Playwright WebKit', async ({ page }) => {
   await expect(page.pdf()).rejects.toThrow(/only supported/i);
 });
