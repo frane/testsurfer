@@ -14,31 +14,31 @@ npm run bench
 
 Current numbers come from the `bench` workflow (`.github/workflows/bench.yml`), run by hand on a clean GitHub runner so anyone can reproduce them.
 
-Run [46055831882](https://github.com/frane/testsurfer/actions/runs/46055831882) on 2026-11-27, vibesurfer 0.2.22 (the release, fetched with `npx`), playwright 1.61.1. Median of 5 iterations, a fresh context and page per iteration. The daemon was already running, so testsurfer's launch row is a launch against it.
+Run [46865403047](https://github.com/frane/testsurfer/actions/runs/46865403047) on 2026-12-02, vibesurfer 0.3.0 (the release, fetched with `npx`). Median of 5 iterations, a fresh context and page per iteration. The daemon was already running, so testsurfer's launch row is a launch against it.
 
 GitHub `macos-15-arm64` runner:
 
 | scenario           | testsurfer | playwright-webkit | playwright-chromium |
 | ------------------ | ---------- | ----------------- | ------------------- |
-| launch             | 3ms        | 1758ms            | 628ms               |
-| first paint        | 62ms       | 103ms             | 42ms                |
-| add two todos      | 145ms      | 233ms             | 148ms               |
-| complete and clear | 224ms      | 275ms             | 216ms               |
-| delete a todo      | 117ms      | 153ms             | 105ms               |
-| suite total        | 548ms      | 764ms             | 511ms               |
+| launch             | 4ms        | 1952ms            | 508ms               |
+| first paint        | 49ms       | 88ms              | 38ms                |
+| add two todos      | 160ms      | 230ms             | 139ms               |
+| complete and clear | 212ms      | 304ms             | 247ms               |
+| delete a todo      | 117ms      | 180ms             | 107ms               |
+| suite total        | 538ms      | 802ms             | 531ms               |
 
 GitHub `ubuntu-24.04` x86_64 runner (WebKitGTK 6 on vibesurfer's own Xvfb; Playwright headless):
 
 | scenario           | testsurfer | playwright-webkit | playwright-chromium |
 | ------------------ | ---------- | ----------------- | ------------------- |
-| launch             | 3ms        | 503ms             | 188ms               |
-| first paint        | 59ms       | 52ms              | 33ms                |
-| add two todos      | 132ms      | 177ms             | 238ms               |
-| complete and clear | 170ms      | 258ms             | 171ms               |
-| delete a todo      | 82ms       | 147ms             | 103ms               |
-| suite total        | 443ms      | 634ms             | 545ms               |
+| launch             | 10ms       | 673ms             | 4208ms              |
+| first paint        | 60ms       | 61ms              | 38ms                |
+| add two todos      | 94ms       | 227ms             | 123ms               |
+| complete and clear | 125ms      | 287ms             | 182ms               |
+| delete a todo      | 83ms       | 204ms             | 113ms               |
+| suite total        | 362ms      | 779ms             | 456ms               |
 
-testsurfer runs the suite in about 70% of Playwright-WebKit's time on both runners. Playwright-Chromium is 7% faster on macOS in this run and slower on Linux. In the same run the lab (122 cases, files in parallel) passed 122 of 122 on testsurfer on both runners, in 57.3 s against 88.7 s for Playwright-WebKit (118 of 122) on macOS and 39.1 s against 50.3 s (121 of 122) on Linux.
+testsurfer runs the suite in 67% of Playwright-WebKit's time on macOS and 46% on Linux. Playwright-Chromium is 1% faster on macOS in this run and slower on Linux. In the same run the lab (122 cases, files in parallel) passed 122 of 122 on testsurfer on macOS and 121 of 122 on Linux (a video recording failed to stop; the test hung until its timeout, and now fails with the reason).
 
 ### November 2026: vibesurfer 0.2.21
 
