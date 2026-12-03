@@ -192,6 +192,13 @@ impl Screencast {
             self.page.record_start(options.width).await?;
         }
         if let Some(on_frame) = options.on_frame.clone() {
+            // The first frame before start returns: on a busy machine a
+            // short screencast could otherwise end before the loop's first
+            // capture.
+            if let Ok(data) = self.page.screenshot(false).await {
+                let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+                on_frame(ScreencastFrame { data, timestamp });
+            }
             let (page, state) = (self.page.clone(), self.state.clone());
             tokio::spawn(async move {
                 while state.running.load(Ordering::SeqCst) {

@@ -73,15 +73,19 @@ export class Screencast {
     }
     if (options.onFrame) {
       const onFrame = options.onFrame;
+      const frame = async () => {
+        const data = await this.page.screenshot();
+        const vp = this.page.viewportSize() ?? { width: 0, height: 0 };
+        await onFrame({ data, timestamp: Date.now(), viewportWidth: vp.width, viewportHeight: vp.height });
+      };
+      // The first frame before start returns: on a busy machine a short
+      // screencast could otherwise end before the timer's first capture.
+      await frame().catch(() => {});
       let busy = false;
       this.timer = setInterval(() => {
         if (busy) return;
         busy = true;
-        void (async () => {
-          const data = await this.page.screenshot();
-          const vp = this.page.viewportSize() ?? { width: 0, height: 0 };
-          await onFrame({ data, timestamp: Date.now(), viewportWidth: vp.width, viewportHeight: vp.height });
-        })()
+        void frame()
           .catch(() => {})
           .finally(() => {
             busy = false;
