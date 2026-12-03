@@ -1,0 +1,8 @@
+/vendor/
+/.bundle/
+/tmp/
+/spec/snapshots/
+*.gem
+Gemfile.lock
+/save_path_tmp/
+/screenshots/

@@ -1,0 +1,15 @@
+# frozen_string_literal: true
+
+source "https://rubygems.org"
+
+gemspec
+
+group :development, :test do
+  gem "capybara", "~> 3.40"
+  gem "launchy", ">= 2"
+  gem "puma", ">= 5"
+  gem "rack", ">= 2.2"
+  gem "rspec", "~> 3.13"
+  gem "sinatra", ">= 3"
+  gem "webrick", "~> 1.8"
+end
