@@ -1,10 +1,14 @@
 name: release
 
-# Tag-driven release. Push an annotated `vX.Y.Z` tag whose version matches
-# package.json and this job publishes it with npm trusted publishing
-# (OIDC, no token) and a provenance attestation. The trusted publisher
-# is configured on npmjs.com for this repo and workflow file. Then the
-# GitHub release is created with the tag message as its notes.
+# Tag-driven release. Push an annotated `vX.Y.Z` tag; every port must
+# carry that version (scripts/versions.sh). Each registry is published
+# without a stored token where it allows it (trusted publishing over
+# OIDC, configured on the registry for this repo and workflow file):
+# npm, PyPI, RubyGems and NuGet. crates.io is published by hand. Maven
+# Central takes a Portal token and a signing key from repository
+# secrets. Go modules are published by the `go/vX.Y.Z` tag this
+# workflow pushes. Then the GitHub release is created with the tag
+# message as its notes.
 
 on:
   push:
@@ -15,8 +19,16 @@ permissions:
   id-token: write
 
 jobs:
+  versions:
+    name: Versions match the tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/versions.sh check "${GITHUB_REF_NAME#v}"
+
   npm:
     name: npm publish
+    needs: versions
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -24,13 +36,6 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-      - name: Check the tag matches package.json
-        run: |
-          pkg="v$(node -p "require('./package.json').version")"
-          if [ "${GITHUB_REF_NAME}" != "${pkg}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match package.json ${pkg}"
-            exit 1
-          fi
       - run: npm ci
       - name: Publish
         run: |
@@ -38,9 +43,101 @@ jobs:
           npm install -g npm@latest
           npm publish --access public --provenance
 
+  pypi:
+    name: PyPI publish
+    needs: versions
+    runs-on: ubuntu-latest
+    environment: pypi
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build
+        working-directory: python
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist
+
+  rubygems:
+    name: RubyGems publish
+    needs: versions
+    runs-on: ubuntu-latest
+    environment: rubygems
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - uses: rubygems/configure-rubygems-credentials@v1.0.0
+      - name: Publish
+        working-directory: ruby
+        run: |
+          gem build testsurfer.gemspec
+          gem push "testsurfer-${GITHUB_REF_NAME#v}.gem"
+
+  nuget:
+    name: NuGet publish
+    needs: versions
+    runs-on: ubuntu-latest
+    environment: nuget
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: dotnet pack -c Release -o pkg
+        working-directory: dotnet
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Publish
+        working-directory: dotnet
+        run: dotnet nuget push "pkg/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json
+
+  maven:
+    name: Maven Central publish
+    needs: versions
+    runs-on: ubuntu-latest
+    environment: maven-central
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          server-id: central
+          server-username: CENTRAL_USERNAME
+          server-password: CENTRAL_TOKEN
+          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - name: Publish
+        working-directory: java
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: mvn -B -Prelease -DskipTests deploy
+
+  go:
+    name: Go module tag
+    needs: versions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      # A module in a subdirectory is versioned by `<dir>/vX.Y.Z` tags.
+      - name: Tag go/
+        run: |
+          git tag "go/${GITHUB_REF_NAME}" "${GITHUB_SHA}"
+          git push origin "go/${GITHUB_REF_NAME}"
+      - name: Ask the Go proxy for it
+        run: curl -fsS "https://proxy.golang.org/github.com/frane/testsurfer/go/@v/${GITHUB_REF_NAME}.info"
+
   github:
     name: GitHub release
-    needs: npm
+    needs: [npm, pypi, rubygems, nuget, maven, go]
+    if: ${{ !cancelled() && needs.npm.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

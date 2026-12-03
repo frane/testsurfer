@@ -6,7 +6,7 @@ Your tests drive the web view the OS already ships (Safari's engine on macOS, We
 
 ```xml
 <dependency>
-  <groupId>dev.testsurfer</groupId>
+  <groupId>io.github.frane</groupId>
   <artifactId>testsurfer</artifactId>
   <version>0.4.3</version>
   <scope>test</scope>
@@ -14,7 +14,7 @@ Your tests drive the web view the OS already ships (Safari's engine on macOS, We
 ```
 
 ```kotlin
-testImplementation("dev.testsurfer:testsurfer:0.4.3")
+testImplementation("io.github.frane:testsurfer:0.4.3")
 ```
 
 ```java
