@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "testsurfer"
+version = "0.4.3"
+description = "End-to-end tests for the web in Python, with Playwright's locators and web-first assertions, on the web view the OS already ships (via vibesurfer)."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+authors = [{ name = "Frane Bandov", email = "frane.bandov@gmail.com" }]
+keywords = ["testing", "e2e", "browser", "playwright", "webkit", "pytest"]
+classifiers = [
+    "Framework :: Pytest",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/frane/testsurfer/tree/main/python"
+Repository = "https://github.com/frane/testsurfer"
+Documentation = "https://github.com/frane/testsurfer/blob/main/docs/python.md"
+
+[project.entry-points.pytest11]
+testsurfer = "testsurfer.pytest_plugin"
+
+[dependency-groups]
+dev = ["pytest>=7"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/testsurfer"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/testsurfer", "README.md", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
