@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Version>0.4.3</Version>
+    <Authors>Frane Bandov</Authors>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/frane/testsurfer</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/frane/testsurfer/tree/main/dotnet</PackageProjectUrl>
+  </PropertyGroup>
+</Project>

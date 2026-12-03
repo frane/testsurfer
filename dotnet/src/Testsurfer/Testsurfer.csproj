@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Testsurfer</RootNamespace>
+    <PackageId>Testsurfer</PackageId>
+    <Description>End-to-end tests for the web in .NET, with Playwright's locators and web-first assertions, on the web view the OS already ships (via vibesurfer).</Description>
+    <PackageTags>testing;e2e;browser;playwright;webkit</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="Testsurfer.Tests" />
+  </ItemGroup>
+
+</Project>
