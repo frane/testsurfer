@@ -128,5 +128,5 @@ public class DaemonTests
     }
 
     [Test]
-    public void ThePinnedVersionMatchesTheOtherPorts() => Assert.That(Daemon.PinnedVibesurfer, Is.EqualTo("0.3.5"));
+    public void ThePinnedVersionMatchesTheOtherPorts() => Assert.That(Daemon.PinnedVibesurfer, Is.EqualTo("0.3.6"));
 }

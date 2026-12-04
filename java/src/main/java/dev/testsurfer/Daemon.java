@@ -36,7 +36,7 @@ import java.util.zip.ZipInputStream;
  */
 public final class Daemon {
   /** The vibesurfer release this testsurfer is built and tested against. */
-  public static final String PINNED_VIBESURFER = "0.3.5";
+  public static final String PINNED_VIBESURFER = "0.3.6";
 
   private static final String REPO = "frane/vibesurfer";
 
