@@ -28,6 +28,19 @@ test('sign in', async ({ page }) => {
 
 Locators, auto-waiting, web-first assertions, fixtures, projects, routes, HAR, WebSockets, the clock, traces, videos and aria snapshots all work as you know them from Playwright.
 
+## Other languages
+
+The same API, named as Playwright names it in each language, passing the same 123-case lab:
+
+| Language | Install | Guide |
+|---|---|---|
+| Python (pytest) | `pip install testsurfer` | [docs/python.md](docs/python.md) |
+| Ruby (Rails, Capybara) | `gem "testsurfer"` | [docs/ruby.md](docs/ruby.md) |
+| Java (JUnit 5) | `io.github.frane:testsurfer` | [docs/java.md](docs/java.md) |
+| .NET (NUnit) | `dotnet add package Testsurfer.NUnit` | [docs/dotnet.md](docs/dotnet.md) |
+| Go | `go get github.com/frane/testsurfer/go` | [docs/go.md](docs/go.md) |
+| Rust | `cargo add --dev testsurfer` | [docs/rust.md](docs/rust.md) |
+
 ## Why testsurfer
 
 - **Small and fast to install.** One npm package plus a few-MB native daemon, fetched and checksum-verified on first run. CI caches stay small and cold starts take milliseconds.

@@ -24,7 +24,7 @@ class DaemonTest {
   @Test
   void theAssetIsNamedByTagAndTriple() {
     assertEquals("vs-v" + Daemon.PINNED_VIBESURFER + "-aarch64-apple-darwin.tar.gz", Daemon.assetName("aarch64-apple-darwin", "tar.gz"));
-    assertEquals("0.3.4", Daemon.PINNED_VIBESURFER);
+    assertEquals("0.3.5", Daemon.PINNED_VIBESURFER);
   }
 
   @Test

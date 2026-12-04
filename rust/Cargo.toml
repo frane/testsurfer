@@ -1,6 +1,6 @@
 [package]
 name = "testsurfer"
-version = "0.4.3"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.89"
 description = "End-to-end tests for the web in Rust, with Playwright's locators and web-first assertions, on the web view the OS already ships (via vibesurfer)."

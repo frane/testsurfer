@@ -8,13 +8,13 @@ Your tests drive the web view the OS already ships (Safari's engine on macOS, We
 <dependency>
   <groupId>io.github.frane</groupId>
   <artifactId>testsurfer</artifactId>
-  <version>0.4.3</version>
+  <version>0.5.0</version>
   <scope>test</scope>
 </dependency>
 ```
 
 ```kotlin
-testImplementation("io.github.frane:testsurfer:0.4.3")
+testImplementation("io.github.frane:testsurfer:0.5.0")
 ```
 
 ```java

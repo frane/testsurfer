@@ -4,7 +4,7 @@ The `testsurfer` gem has two layers. The client is Playwright's API in Ruby: loc
 
 ## How it runs
 
-Tests drive a [vibesurfer](https://github.com/frane/vibesurfer) daemon. The gem uses the `vs` binary that `TESTSURFER_VS` names, else `vs` on the PATH, else the release it pins (0.3.4), which it fetches into `~/.vibesurfer/bin/0.3.4/` on first use and checks against the release's checksums. `vs status` starts the daemon when none runs. Locators resolve, wait and assert inside the daemon, in the same code testsurfer for Node and Rust use, so a test behaves the same in all three.
+Tests drive a [vibesurfer](https://github.com/frane/vibesurfer) daemon. The gem uses the `vs` binary that `TESTSURFER_VS` names, else `vs` on the PATH, else the release it pins (0.3.5), which it fetches into `~/.vibesurfer/bin/0.3.5/` on first use and checks against the release's checksums. `vs status` starts the daemon when none runs. Locators resolve, wait and assert inside the daemon, in the same code testsurfer for Node and Rust use, so a test behaves the same in all three.
 
 The gem needs Ruby 3.1 or newer and nothing outside the standard library at runtime (`base64` is a gem from Ruby 3.4 on). Pages render in the OS web view: WKWebView on macOS, WebKitGTK on Linux, WebView2 on Windows.
 

@@ -23,7 +23,7 @@ namespace Testsurfer;
 public static class Daemon
 {
     /// <summary>The vibesurfer release this testsurfer is built and tested against.</summary>
-    public const string PinnedVibesurfer = "0.3.4";
+    public const string PinnedVibesurfer = "0.3.5";
 
     const string Repo = "frane/vibesurfer";
 

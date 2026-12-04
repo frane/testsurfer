@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "testsurfer"
-version = "0.4.3"
+version = "0.5.0"
 description = "End-to-end tests for the web in Python, with Playwright's locators and web-first assertions, on the web view the OS already ships (via vibesurfer)."
 readme = "README.md"
 license = "Apache-2.0"

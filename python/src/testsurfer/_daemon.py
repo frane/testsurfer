@@ -26,7 +26,7 @@ from typing import List, Optional, Tuple
 from . import _errors as errors
 from . import _wire as wire
 
-PINNED_VIBESURFER = "0.3.4"
+PINNED_VIBESURFER = "0.3.5"
 """The vibesurfer release this testsurfer is built and tested against."""
 
 REPO = "frane/vibesurfer"
