@@ -24,7 +24,7 @@ import (
 
 // PinnedVibesurfer is the vibesurfer release this testsurfer is built
 // and tested against.
-const PinnedVibesurfer = "0.3.6"
+const PinnedVibesurfer = "0.3.7"
 
 const vibesurferRepo = "frane/vibesurfer"
 

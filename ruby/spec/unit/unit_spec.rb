@@ -53,7 +53,7 @@ RSpec.describe "daemon download" do
   end
 
   it "names the pinned release asset" do
-    expect(Testsurfer::Daemon.asset_name("aarch64-apple-darwin", "tar.gz")).to eq("vs-v0.3.6-aarch64-apple-darwin.tar.gz")
+    expect(Testsurfer::Daemon.asset_name("aarch64-apple-darwin", "tar.gz")).to eq("vs-v0.3.7-aarch64-apple-darwin.tar.gz")
   end
 end
 

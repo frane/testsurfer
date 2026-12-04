@@ -90,7 +90,7 @@ jobs:
 
 vibesurfer is a daemon that owns one real WebKit engine and speaks a line protocol over a Unix socket. testsurfer is a TypeScript client for that protocol. Locators resolve inside the page, in one evaluate per call, with Playwright's semantics: CSS that pierces open shadow roots, text, role and label queries, strict mode, actionability checks. vibesurfer supplies trusted native input, screenshots, navigation and the accessibility tree behind `toMatchAriaSnapshot`.
 
-The daemon is fetched automatically. If `vs` is not on your PATH, testsurfer runs `npx vibesurfer@0.3.6` (pinned, checksum-verified) to download and start it. Set `TESTSURFER_VS` to point at a specific binary. testsurfer reads the daemon's protocol version and feature flags at launch, so a newer `vs` on your PATH works too; one older than 0.3.0 is refused with a message naming the version it needs.
+The daemon is fetched automatically. If `vs` is not on your PATH, testsurfer runs `npx vibesurfer@0.3.7` (pinned, checksum-verified) to download and start it. Set `TESTSURFER_VS` to point at a specific binary. testsurfer reads the daemon's protocol version and feature flags at launch, so a newer `vs` on your PATH works too; one older than 0.3.0 is refused with a message naming the version it needs.
 
 ## Working on testsurfer
 
