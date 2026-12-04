@@ -13,6 +13,21 @@ name: release
 on:
   push:
     tags: ["v*.*.*"]
+  # Publish one registry for a tag that is already out (a registry set
+  # up after the release, or a job that failed).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag, e.g. v0.5.0
+        required: true
+      registry:
+        description: Registry to publish
+        required: true
+        type: choice
+        options: [npm, pypi, rubygems, nuget, maven]
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: read
@@ -24,14 +39,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/versions.sh check "${GITHUB_REF_NAME#v}"
+        with:
+          ref: ${{ env.TAG }}
+      - run: scripts/versions.sh check "${TAG#v}"
 
   npm:
     name: npm publish
     needs: versions
+    if: github.event_name == 'push' || inputs.registry == 'npm'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -46,10 +66,13 @@ jobs:
   pypi:
     name: PyPI publish
     needs: versions
+    if: github.event_name == 'push' || inputs.registry == 'pypi'
     runs-on: ubuntu-latest
     environment: pypi
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: astral-sh/setup-uv@v6
       - run: uv build
         working-directory: python
@@ -60,27 +83,36 @@ jobs:
   rubygems:
     name: RubyGems publish
     needs: versions
+    if: github.event_name == 'push' || inputs.registry == 'rubygems'
     runs-on: ubuntu-latest
     environment: rubygems
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
-      - uses: rubygems/configure-rubygems-credentials@v1.0.0
+      - uses: rubygems/configure-rubygems-credentials@v2.2.0
+        with:
+          # Account fbandov: a pending trusted publisher creates the gem.
+          owner: "57752"
       - name: Publish
         working-directory: ruby
         run: |
           gem build testsurfer.gemspec
-          gem push "testsurfer-${GITHUB_REF_NAME#v}.gem"
+          gem push "testsurfer-${TAG#v}.gem"
 
   nuget:
     name: NuGet publish
     needs: versions
+    if: github.event_name == 'push' || inputs.registry == 'nuget'
     runs-on: ubuntu-latest
     environment: nuget
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
@@ -97,10 +129,13 @@ jobs:
   maven:
     name: Maven Central publish
     needs: versions
+    if: github.event_name == 'push' || inputs.registry == 'maven'
     runs-on: ubuntu-latest
     environment: maven-central
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -121,6 +156,7 @@ jobs:
   go:
     name: Go module tag
     needs: versions
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -137,7 +173,7 @@ jobs:
   github:
     name: GitHub release
     needs: [npm, pypi, rubygems, nuget, maven, go]
-    if: ${{ !cancelled() && needs.npm.result == 'success' }}
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.npm.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
